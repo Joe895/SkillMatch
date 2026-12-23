@@ -188,10 +188,10 @@
 .gap8{gap:8px;margin:8px 0 12px}
 .gap8:empty{display:none}
 .stats8{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin:6px 0 12px}
-.stats8>div{background:linear-gradient(120deg,#dcecff,#f2f9ff);padding:13px 16px;border-radius:11px;display:grid;gap:4px;border:1px solid #1239610d}
-.stats8>div:nth-child(2){background:linear-gradient(120deg,#d2f8ec,#f0fdf9)}
-.stats8>div:nth-child(3){background:linear-gradient(120deg,#eae2ff,#f6f2ff)}
-.stats8>div:nth-child(4){background:linear-gradient(120deg,#ffefce,#fffaeb)}
+.stats8>div,.stats8>.partner-stat8{background:linear-gradient(120deg,#dcecff,#f2f9ff);padding:13px 16px;border-radius:11px;display:grid;gap:4px;border:1px solid #1239610d}
+.stats8>:nth-child(2){background:linear-gradient(120deg,#d2f8ec,#f0fdf9)}
+.stats8>:nth-child(3){background:linear-gradient(120deg,#eae2ff,#f6f2ff)}
+.stats8>:nth-child(4){background:linear-gradient(120deg,#ffefce,#fffaeb)}
 .stats8 b{font-size:19px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .stats8 small{font-size:12px}
 .banner8{color:white;border-radius:14px;background:radial-gradient(ellipse at 90% 0%,#0879fa,transparent 60%),linear-gradient(110deg,#041f55,#0040ae);padding:20px 24px}
@@ -260,3 +260,12 @@
 .partner-register-totals8 strong{font-size:15px;font-variant-numeric:tabular-nums}
 @media(max-width:600px){.partner-register-group8{padding:10px}.partner-register-totals8{width:100%}.partner-register-totals8>div{flex:1;min-width:86px;padding:7px 8px}}
 @media print{.partner-register-head8{break-after:avoid}.partner-register-group8 thead{display:table-header-group}}
+
+/* Partner summary shortcuts retain the original card colours and spacing. */
+.stats8>.partner-stat8{color:inherit;text-align:left;min-width:0;cursor:pointer;transition:box-shadow .15s,border-color .15s}
+.stats8>.partner-stat8:hover{border-color:#80a9df;box-shadow:0 3px 12px #12367518}
+.stats8>.partner-stat8:focus-visible{outline:3px solid #2874d1;outline-offset:2px}
+.partner-stat-link8{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:12px;font-weight:700;color:#174e95;margin-top:3px}
+.partner-stat-link8 .icon{flex-shrink:0}
+#reg8{scroll-margin-top:92px}
+@media print{.workspace8 .stats8>.partner-stat8{display:grid!important}.partner-stat-link8{display:none}}

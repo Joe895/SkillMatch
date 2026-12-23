@@ -80,8 +80,8 @@ CREATE INDEX IF NOT EXISTS order_customer ON orders(customer_id,status); CREATE 
 `;db.exec(schema);
 // Additive migration: existing local databases and legacy quality preferences are preserved.
 if(!all('PRAGMA table_info(orders)').some(c=>c.name==='detectors'))db.exec("ALTER TABLE orders ADD COLUMN detectors TEXT NOT NULL DEFAULT '[]'");
-run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.7-cloud-public-preview'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
-const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.7-cloud-public-preview'};
+run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.8-cloud-public-preview'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
+const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.8-cloud-public-preview'};
 for(const [k,v] of Object.entries(defaultSettings))run('INSERT OR IGNORE INTO settings VALUES(?,?)',k,JSON.stringify(v));
 const settings=()=>Object.fromEntries(all("SELECT * FROM settings WHERE key NOT LIKE 'reminder:%' AND key NOT LIKE 'payout_done_%'").map(x=>[x.key,JSON.parse(x.value)]));
 function account(a,label=a){run('INSERT OR IGNORE INTO accounts VALUES(?,?)',a,label);return a}

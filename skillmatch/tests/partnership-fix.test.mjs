@@ -52,11 +52,13 @@ test('Partnership v0.9.3: exact pages, nine-digit IDs, global duplicates, live a
   assert.ok((await el('dashboard')).notifications.some(x=>x.title==='Partnership approval required'&&x.body.includes('LEGACY-01')))
   await joe('partners',{id:correction.id,decision:'Yes'},403)
   // Execute the frontend approval polling callback against the live API using VM DOM stubs.
-  const register={innerHTML:''},timers=[],approvals={innerHTML:''},headline={textContent:''},banner={insertAdjacentHTML(){}},app={},modal={querySelector(){return null}}
+  const filterFields=Object.fromEntries(['q','partner','show','from','to'].map(name=>[name,{value:'stale'}]))
+  const filterForm={id:'v8filter',elements:{namedItem:name=>filterFields[name]}}
+  const register={innerHTML:'',focused:0,scrolled:0,focus(){this.focused++},scrollIntoView(){this.scrolled++}},timers=[],approvals={innerHTML:''},headline={textContent:''},banner={insertAdjacentHTML(){}},app={},modal={querySelector(){return null}}
   const ctx=vm.createContext({console,localStorage:{getItem(){return null},setItem(){}},fetch:async(url,opts)=>{
    const response=await el(url.replace('/api/',''),opts.body?JSON.parse(opts.body):undefined)
    return {ok:true,json:async()=>response}
-  },document:{hidden:false,querySelector:q=>({'#app':app,'#modal-root':modal,'#partner-approvals8':approvals,'#reg8':register,'.banner8 h2':headline,'.banner8':banner}[q]||null),addEventListener(){}},window:{addEventListener(){},scrollTo(){}},history:{pushState(){},replaceState(){}},location:{hash:''},setInterval(fn,interval){timers.push({fn,interval})},clearInterval(){}})
+  },document:{hidden:false,querySelector:q=>({'#app':app,'#modal-root':modal,'#partner-approvals8':approvals,'#reg8':register,'#v8filter':filterForm,'.banner8 h2':headline,'.banner8':banner}[q]||null),addEventListener(){}},window:{addEventListener(){},scrollTo(){}},history:{pushState(){},replaceState(){}},location:{hash:''},setInterval(fn,interval){timers.push({fn,interval})},clearInterval(){}})
   const run=x=>vm.runInContext(x,ctx)
   run(readFileSync('public/app.js','utf8').trim().slice(0,-7))
   run("S.me={id:'test',role:'admin'};S.page='partners';CACHE.partners="+JSON.stringify({...p,log:[]})+";CACHE.partnerPending=CACHE.partners")
@@ -109,6 +111,28 @@ test('Partnership v0.9.3: exact pages, nine-digit IDs, global duplicates, live a
   assert.deepEqual(owners(register.innerHTML),['Elijah','Joe'])
   assert.equal(register.innerHTML.match(/No matching orders/g).length,2)
   assert.equal(run('CACHE.filtered.length'),0)
+  // Summary shortcuts are real buttons using the same filter and export state.
+  const stats=run('partners8(CACHE.partners)')
+  for(const owner of ['Joe','Elijah','Both'])assert.match(stats,new RegExp('data-act="x8:register:'+owner+'"'))
+  assert.equal((stats.match(/class="partner-stat8"/g)||[]).length,3)
+  for(const view of [joeView,elView]){
+   render(view)
+   for(const owner of ['Joe','Elijah','Both']){
+    filterFields.q.value='no matching ID'
+    filterFields.show.value='Cancelled'
+    filterFields.from.value='2099-01-01'
+    await run("action('x8:register:"+owner+"',{})")
+    assert.deepEqual(owners(register.innerHTML),owner==='Both'?[view.me,view.me==='Joe'?'Elijah':'Joe']:[owner])
+    assert.equal(filterFields.partner.value,owner)
+    assert.equal(filterFields.q.value,'')
+    assert.equal(filterFields.show.value,'All')
+    assert.equal(filterFields.from.value,'')
+    assert.equal(filterFields.to.value,'')
+    assert.equal(run('CACHE.filtered.length'),owner==='Both'?view.list.length:view.list.filter(r=>r.who===owner).length)
+   }
+  }
+  assert.equal(register.focused,6)
+  assert.equal(register.scrolled,6)
   assert.equal(run("pcHundredths8('10')"),1000)
   assert.equal(run("pcHundredths8('10.5')"),1050)
   assert.equal(run("pcHundredths8('9.97')"),997)

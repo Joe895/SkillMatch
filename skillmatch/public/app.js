@@ -586,7 +586,10 @@ setInterval(async()=>{if(S.me&&S.page==='detail'&&!$('#v8message textarea:focus'
 const pageCount=n=>(n/100).toLocaleString('en-US',{maximumFractionDigits:2})+(n===100?' page':' pages')
 const sum8=(a,f)=>a.reduce((n,x)=>n+f(x),0)
 const box8=(...s)=>'<div class="panels8">'+s.join('')+'</div>'
-const cells8=rows=>'<div class="stats8">'+rows.map(([a,b,c])=>`<div><small>${E(a)}</small><b>${E(b)}</b><small>${E(c)}</small></div>`).join('')+'</div>'
+const cells8=rows=>'<div class="stats8">'+rows.map(([a,b,c,owner])=>{
+ const content=`<small>${E(a)}</small><b>${E(b)}</b><small>${E(c)}</small>`
+ return owner?`<button type="button" class="partner-stat8" data-act="x8:register:${E(owner)}" aria-controls="reg8" aria-label="View ${E(owner==='Both'?'both partners’':owner+'’s')} orders — ${E(b)}">${content}<span class="partner-stat-link8">View orders ${icon('arrow','sm')}</span></button>`:`<div>${content}</div>`
+}).join('')+'</div>'
 const row8=(...a)=>'<div class="row wrap gap8">'+a.join('')+'</div>'
 const form8=(id,body,label)=>`<form id="v8${id}">${body}<button type="submit" class="btn primary">${label}</button></form>`
 const req8=(n,v='',type='text',extra='')=>input(n,v,type,'required '+extra)
@@ -639,15 +642,15 @@ function partners8(p){
  const a=sum8(p.list,r=>r.joe),b=sum8(p.list,r=>r.elijah)
  const pa=sum8(p.list,r=>r.who==='Joe'&&r.status==='Active'?r.pages:0),pb=sum8(p.list,r=>r.who==='Elijah'&&r.status==='Active'?r.pages:0)
  const pct=n=>(a+b?(100*n/(a+b)).toFixed(2):'0')+'% of work'
- const info=(name,n)=>[name,pageCount(n),pct(n)]
+ const info=(name,n)=>[name,pageCount(n),pct(n),name]
  return wrap8(header('Partnership Centre','Joe & Elijah   /   Continuous page balance',row8(btn('Refresh','refresh','ghost'),btn('Excel','x8:excel'),btn('CSV','x8:export','ghost'),btn('Print / PDF','x8:print','ghost')))+
  '<div id="partner-approvals8" class="partner-approvals8">'+pendingApproval8(p)+'</div>'+
  `<div class="banner8"><small>COMPLETED PAGES   /   ALL TIME</small><h2>${partnerMsg(p)}</h2>${bar8(a,b)}<div class="row between"><b>Joe · ${pct(a)}</b><b>Elijah · ${pct(b)}</b></div></div>`+
- cells8([info('Joe',a),info('Elijah',b),['Combined',pageCount(a+b),'Personal work only'],['Projected gap',pageCount(Math.abs(p.gap+pa-pb)),p.gap+pa-pb===0?'Balanced':(p.gap+pa-pb>0?'Elijah':'Joe')+' should take the next job']])+
+ cells8([info('Joe',a),info('Elijah',b),['Combined',pageCount(a+b),'Personal work only','Both'],['Projected gap',pageCount(Math.abs(p.gap+pa-pb)),p.gap+pa-pb===0?'Balanced':(p.gap+pa-pb>0?'Elijah':'Joe')+' should take the next job']])+
  box8(card('Record work · '+p.me,form8('work',`<div class="work8"><b>Order ID (9 digits)</b><b>Pages</b></div><div id="rows8">${partRow8()}</div><div class="row between gap8">${btn('+ Add row','x8:row','ghost')}<strong id="sum8">0 pages</strong></div>`,'Save all orders'),btn('Paste records','x8:paste','ghost')),
  card('Work comparison',kv('Joe · completed pages',pageCount(a))+kv('Elijah · completed pages',pageCount(b))+kv('Difference',pageCount(Math.abs(p.gap)))+kv('Total orders recorded',p.list.length),'','Only completed pages count. The projected gap includes active orders.'))+
  (p.list.some(x=>x.review)?callout('The balance excludes these older entries. The person who logged each one can request a corrected total for their own completed pages. '+p.list.filter(x=>x.review).map(x=>E(x.ref)).join(', ')+'.','warn'):'')+
- card('Work register',form8('filter',row8(field('Find order',input('q')),field('Order owner',select('partner',['Both','Joe','Elijah'])),field('Show',select('show',['All','Urgent','Technical','Review','Active','Completed','Outsourced','Refund','Dispute','Cancelled'])),field('From',input('from','','date')),field('To',input('to','','date'))),'Filter')+'<div id="reg8" class="partner-register8">'+register8(p.list)+'</div>')+
+ card('Work register',form8('filter',row8(field('Find order',input('q')),field('Order owner',select('partner',['Both','Joe','Elijah'])),field('Show',select('show',['All','Urgent','Technical','Review','Active','Completed','Outsourced','Refund','Dispute','Cancelled'])),field('From',input('from','','date')),field('To',input('to','','date'))),'Filter')+'<div id="reg8" class="partner-register8" tabindex="-1" aria-label="Partner work registers">'+register8(p.list)+'</div>')+
  card('Contribution analysis',table(['Partner','Work in progress','Urgent*','Technical*','Unclassified','Average / order'],['joe','elijah'].map((key,i)=>{const rows=p.list.filter(x=>x[key]);return [caps(key),pageCount(i?pb:pa),rows.filter(x=>x.urgent).length,rows.filter(x=>x.technical).length,rows.filter(x=>x.urgent===undefined).length,pageCount(rows.length?Math.round(sum8(rows,x=>x[key])/rows.length):0)]}))+'<p>* From matching My Jobs IDs only. Order ID and pages alone cannot identify urgency or complexity.</p>')+
  '<details><summary>Weekly and monthly contributions</summary>'+box8(card('Weekly work',periods8(p,'Week')),card('Monthly work',periods8(p,'Month')))+'</details>'+
  card('Change history',table(['Requested','Order ID','From','Request','Previous → proposed','Reason','Decision'],p.log.filter(x=>x.approved).reverse().map(x=>[date(x.created)+' '+time(x.created),...pcRequest(x,p)]))))
@@ -840,6 +843,17 @@ async function action8(v,e){
  }
  if(k==='proof'){const f=await api('partners',{proofId:key});return download8(f.name,new Blob([Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))]))}
  if(k==='month'){const d=new Date((CACHE.month8||day8(new Date().toISOString()).slice(0,7))+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+Number(key));CACHE.month8=d.toISOString().slice(0,7);shell(jobs8());$('#cal8').open=true;return}
+ if(k==='register'){
+  if(S.page!=='partners'||!['Joe','Elijah','Both'].includes(key))return
+  const form=$('#v8filter'),register=$('#reg8')
+  if(!form||!register)return
+  const filters={q:'',partner:key,show:'All',from:'',to:''}
+  for(const [name,value] of Object.entries(filters))form.elements.namedItem(name).value=value
+  await submit8(form,filters)
+  register.focus({preventScroll:true})
+  register.scrollIntoView({block:'start'})
+  return
+ }
  if(k==='print')return window.print()
  if(k==='extend')return showModal('Request extension',field('Minutes · up to '+o.extend,req8('minutes',o.extend,'number','min="1" max="'+o.extend+'"'))+field('Reason',textarea('reason','','required')),x=>mutate(ep+'extend',x,'Deadline extended'))
  if(k==='row'){$('#rows8').insertAdjacentHTML('beforeend',partRow8());return}
