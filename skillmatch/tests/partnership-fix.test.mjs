@@ -52,11 +52,11 @@ test('Partnership v0.9.3: exact pages, nine-digit IDs, global duplicates, live a
   assert.ok((await el('dashboard')).notifications.some(x=>x.title==='Partnership approval required'&&x.body.includes('LEGACY-01')))
   await joe('partners',{id:correction.id,decision:'Yes'},403)
   // Execute the frontend approval polling callback against the live API using VM DOM stubs.
-  const timers=[],approvals={innerHTML:''},headline={textContent:''},banner={insertAdjacentHTML(){}},app={},modal={querySelector(){return null}}
+  const register={innerHTML:''},timers=[],approvals={innerHTML:''},headline={textContent:''},banner={insertAdjacentHTML(){}},app={},modal={querySelector(){return null}}
   const ctx=vm.createContext({console,localStorage:{getItem(){return null},setItem(){}},fetch:async(url,opts)=>{
    const response=await el(url.replace('/api/',''),opts.body?JSON.parse(opts.body):undefined)
    return {ok:true,json:async()=>response}
-  },document:{hidden:false,querySelector:q=>({'#app':app,'#modal-root':modal,'#partner-approvals8':approvals,'.banner8 h2':headline,'.banner8':banner}[q]||null),addEventListener(){}},window:{addEventListener(){},scrollTo(){}},history:{pushState(){},replaceState(){}},location:{hash:''},setInterval(fn,interval){timers.push({fn,interval})},clearInterval(){}})
+  },document:{hidden:false,querySelector:q=>({'#app':app,'#modal-root':modal,'#partner-approvals8':approvals,'#reg8':register,'.banner8 h2':headline,'.banner8':banner}[q]||null),addEventListener(){}},window:{addEventListener(){},scrollTo(){}},history:{pushState(){},replaceState(){}},location:{hash:''},setInterval(fn,interval){timers.push({fn,interval})},clearInterval(){}})
   const run=x=>vm.runInContext(x,ctx)
   run(readFileSync('public/app.js','utf8').trim().slice(0,-7))
   run("S.me={id:'test',role:'admin'};S.page='partners';CACHE.partners="+JSON.stringify({...p,log:[]})+";CACHE.partnerPending=CACHE.partners")
@@ -78,6 +78,37 @@ test('Partnership v0.9.3: exact pages, nine-digit IDs, global duplicates, live a
   assert.equal(latest.list.find(x=>x.ref==='222222222').pages,1050)
   await joe('partners',{id:add.id,decision:'Yes'})
   assert.equal((await el('partners')).list.find(x=>x.ref==='222222222').pages,1100)
+  // Both partners see the same orders, grouped by actual owner. Each sees their own first.
+  const joeView=await joe('partners'),elView=await el('partners')
+  const render=view=>run('CACHE.partners='+JSON.stringify(view)+';register8(CACHE.partners.list)')
+  function owners(html){
+   return [...html.matchAll(/data-owner="(Joe|Elijah)"/g)].map(m=>m[1])
+  }
+  function section(html,name){
+   return html.split('data-owner="'+name+'"')[1].split('</section>')[0]
+  }
+  let html=render(joeView)
+  assert.deepEqual(owners(html),['Joe','Elijah'])
+  assert.match(section(html,'Joe'),/123456789/)
+  assert.match(section(html,'Joe'),/012345678/)
+  assert.match(section(html,'Joe'),/LEGACY-01/)
+  assert.doesNotMatch(section(html,'Joe'),/222222222/)
+  assert.match(section(html,'Joe'),/x8:addpages:123456789/)
+  assert.match(section(html,'Elijah'),/222222222/)
+  assert.doesNotMatch(section(html,'Elijah'),/123456789|x8:addpages|x8:correct|x8:change/)
+  html=render(elView)
+  assert.deepEqual(owners(html),['Elijah','Joe'])
+  assert.match(section(html,'Elijah'),/x8:addpages:222222222/)
+  assert.doesNotMatch(section(html,'Joe'),/x8:addpages|x8:correct|x8:change/)
+  await run("submit8({id:'v8filter'},{show:'All',partner:'Joe',q:'012345678',from:'',to:''})")
+  assert.deepEqual(owners(register.innerHTML),['Joe'])
+  assert.match(register.innerHTML,/012345678/)
+  assert.doesNotMatch(register.innerHTML,/222222222/)
+  assert.equal(run('CACHE.filtered.length'),1)
+  await run("submit8({id:'v8filter'},{show:'All',partner:'Both',q:'not found',from:'',to:''})")
+  assert.deepEqual(owners(register.innerHTML),['Elijah','Joe'])
+  assert.equal(register.innerHTML.match(/No matching orders/g).length,2)
+  assert.equal(run('CACHE.filtered.length'),0)
   assert.equal(run("pcHundredths8('10')"),1000)
   assert.equal(run("pcHundredths8('10.5')"),1050)
   assert.equal(run("pcHundredths8('9.97')"),997)

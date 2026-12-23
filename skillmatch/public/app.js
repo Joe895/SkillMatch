@@ -647,15 +647,28 @@ function partners8(p){
  box8(card('Record work · '+p.me,form8('work',`<div class="work8"><b>Order ID (9 digits)</b><b>Pages</b></div><div id="rows8">${partRow8()}</div><div class="row between gap8">${btn('+ Add row','x8:row','ghost')}<strong id="sum8">0 pages</strong></div>`,'Save all orders'),btn('Paste records','x8:paste','ghost')),
  card('Work comparison',kv('Joe · completed pages',pageCount(a))+kv('Elijah · completed pages',pageCount(b))+kv('Difference',pageCount(Math.abs(p.gap)))+kv('Total orders recorded',p.list.length),'','Only completed pages count. The projected gap includes active orders.'))+
  (p.list.some(x=>x.review)?callout('The balance excludes these older entries. The person who logged each one can request a corrected total for their own completed pages. '+p.list.filter(x=>x.review).map(x=>E(x.ref)).join(', ')+'.','warn'):'')+
- card('Work register',form8('filter',row8(field('Find order',input('q')),field('Partner',select('partner',['Both','Joe','Elijah'])),field('Show',select('show',['All','Urgent','Technical','Review','Active','Completed','Outsourced','Refund','Dispute','Cancelled'])),field('From',input('from','','date')),field('To',input('to','','date'))),'Filter')+'<div id="reg8">'+register8(p.list)+'</div>')+
+ card('Work register',form8('filter',row8(field('Find order',input('q')),field('Order owner',select('partner',['Both','Joe','Elijah'])),field('Show',select('show',['All','Urgent','Technical','Review','Active','Completed','Outsourced','Refund','Dispute','Cancelled'])),field('From',input('from','','date')),field('To',input('to','','date'))),'Filter')+'<div id="reg8" class="partner-register8">'+register8(p.list)+'</div>')+
  card('Contribution analysis',table(['Partner','Work in progress','Urgent*','Technical*','Unclassified','Average / order'],['joe','elijah'].map((key,i)=>{const rows=p.list.filter(x=>x[key]);return [caps(key),pageCount(i?pb:pa),rows.filter(x=>x.urgent).length,rows.filter(x=>x.technical).length,rows.filter(x=>x.urgent===undefined).length,pageCount(rows.length?Math.round(sum8(rows,x=>x[key])/rows.length):0)]}))+'<p>* From matching My Jobs IDs only. Order ID and pages alone cannot identify urgency or complexity.</p>')+
  '<details><summary>Weekly and monthly contributions</summary>'+box8(card('Weekly work',periods8(p,'Week')),card('Monthly work',periods8(p,'Month')))+'</details>'+
  card('Change history',table(['Requested','Order ID','From','Request','Previous → proposed','Reason','Decision'],p.log.filter(x=>x.approved).reverse().map(x=>[date(x.created)+' '+time(x.created),...pcRequest(x,p)]))))
 }
-function register8(rows){
- CACHE.filtered=rows
- const stat=k=>{const n=rows.filter(x=>x[k]).length;return [caps(k),pageCount(sum8(rows,x=>x[k])),n+' credited order'+(n===1?'':'s')]}
- return cells8([stat('joe'),stat('elijah')])+table(['Order ID','Logged by','Date · EAT','Pages','Status',''],rows.map(x=>[E(x.ref),x.who,date(x.created)+' '+time(x.created),x.pages/100,pill(x.status,'blue'),x.pending?pill('Pending approval','amber'):x.who!==CACHE.partners.me?'':row8(x.status==='Completed'?btn('Add pages','x8:addpages:'+x.ref):'',btn('Correct total','x8:correct:'+x.ref,'ghost'),btn('Status','x8:change:'+x.ref,'ghost'))]))
+function register8(rows,owner='Both'){
+ const me=CACHE.partners.me
+ // Ownership is independent of completed-page credit: even cancelled, active
+ // and legacy review orders stay in the register of the partner who logged them.
+ const owners=owner==='Both'?[me,me==='Joe'?'Elijah':'Joe']:[owner]
+ const groups=owners.map(name=>({name,rows:rows.filter(x=>x.who===name)}))
+ CACHE.filtered=groups.flatMap(g=>g.rows)
+ return groups.map(({name,rows:orders})=>{
+  const own=name===me,key=name.toLowerCase()
+  const count=orders.length,recorded=sum8(orders,x=>x.pages),completed=sum8(orders,x=>x[key])
+  const actions=x=>x.pending?pill('Pending approval','amber'):own?row8(x.status==='Completed'?btn('Add pages','x8:addpages:'+x.ref):'',btn('Correct total','x8:correct:'+x.ref,'ghost'),btn('Status','x8:change:'+x.ref,'ghost')):pill('View only','blue')
+  return '<section class="partner-register-group8" data-owner="'+E(name)+'" aria-label="'+E(name+' orders')+'">'+
+   '<div class="partner-register-head8"><div><h3>'+E(name+'’s orders')+'</h3><span class="partner-register-owner8">'+(own?'Your orders':'Partner’s orders')+'</span></div>'+
+   '<div class="partner-register-totals8"><div><small>Orders shown</small><strong>'+count+'</strong></div><div><small>Recorded pages</small><strong>'+E(pageCount(recorded))+'</strong></div><div><small>Completed pages</small><strong>'+E(pageCount(completed))+'</strong></div></div></div>'+
+   (count?table(['Order ID','Date · EAT','Pages','Status','Actions'],orders.map(x=>[E(x.ref),date(x.created)+' '+time(x.created),x.pages/100,pill(x.status,'blue'),actions(x)])):empty('No matching orders','No orders for '+name+' match the current filter.'))+
+   '</section>'
+ }).join('')
 }
 const state9=x=>x.status==='Manual'?(x.history.at(-1)?.state||'Awaiting confirmation'):x.status
 const issue9=x=>['Not received','Amount differs'].includes(state9(x))
@@ -802,8 +815,8 @@ function jobData8(){
 async function submit8(f,x){
  if(f.id==='v8work'){const r=validatePartnerRows8(rows8());const saved=await api('partners',{rows:r});await redraw();toast('Saved '+saved.recorded.length+' '+(saved.recorded.length===1?'order':'orders')+' · '+pageCount(sum8(saved.recorded,x=>x.pages)));$('#rows8 input')?.focus();return}
  if(f.id==='v8filter'){
-  const list=CACHE.partners.list.filter(r=>(x.show==='All'||(x.show==='Urgent'?r.urgent:x.show==='Technical'?r.technical:(r.status||'Completed')===x.show))&&r.ref.includes(x.q.trim().toUpperCase())&&(x.partner==='Both'||r.who===x.partner||r[x.partner.toLowerCase()]>0)&&(!x.from||day8(r.created)>=x.from)&&(!x.to||day8(r.created)<=x.to))
-  $('#reg8').innerHTML=register8(list);return
+  const list=CACHE.partners.list.filter(r=>(x.show==='All'||(x.show==='Urgent'?r.urgent:x.show==='Technical'?r.technical:(r.status||'Completed')===x.show))&&r.ref.includes(x.q.trim().toUpperCase())&&(x.partner==='Both'||r.who===x.partner)&&(!x.from||day8(r.created)>=x.from)&&(!x.to||day8(r.created)<=x.to))
+  $('#reg8').innerHTML=register8(list,x.partner);return
  }
  if(f.id==='v8message')return mutate('orders/'+S.order+'/message',{body:x.body},'Sent')
  if(f.id==='v8job'){

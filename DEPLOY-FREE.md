@@ -1,4 +1,4 @@
-# SkillMatch v0.9.6 — free public cloud preview
+# SkillMatch v0.9.7 — free public cloud preview
 
 This is the complete application, not just the Partnership Centre. It preserves the existing local functionality and adds a public-entry, single-instance cloud mode with authenticated dashboards. Use this release for controlled testing with synthetic records only, not live customers, sensitive documents, real money, or production operations.
 
@@ -11,7 +11,7 @@ The entire application shares the same database, including partner approvals, id
 1. Install GitHub Desktop if needed and sign in as Joe895. Clone your SkillMatch repository (https://github.com/Joe895/SkillMatch).
 2. Extract this archive. Copy the **contents** of the extracted folder into the repository folder: Dockerfile, render.yaml, setup-supabase.sql, package.json, skillmatch/, .gitignore, .dockerignore and documentation. Do not upload the ZIP as the only file, or put everything inside another enclosing directory. Show hidden files if necessary.
 3. Do not copy a local data/ directory, a SQLite database, .env file, password, API key or any client documents.
-4. In GitHub Desktop, review changes, commit to the default branch (e.g. Prepare SkillMatch v0.9.6 free pilot), then Push origin. Verify the files appear in your repository.
+4. In GitHub Desktop, review changes, commit to the default branch (e.g. Prepare SkillMatch v0.9.7 free pilot), then Push origin. Verify the files appear in your repository.
 
 ## 2. Set up Supabase Free
 1. Sign in at https://supabase.com/dashboard and create a new project on the Free plan, named SkillMatch. Choose a database password and store it securely.
@@ -36,7 +36,7 @@ The entire application shares the same database, including partner approvals, id
 | SKILLMATCH_ELIJAH_PASSWORD | Unique strong password, at least 16 characters |
 | SKILLMATCH_SNAPSHOT_KEY | Independent random encryption key, at least 32 characters |
 
-Use different secrets for each setting. If upgrading from v0.9.4, keep all existing Supabase and partner settings, especially the snapshot key. Remove the obsolete SKILLMATCH_PILOT_PASSWORD only after v0.9.6 is deployed. A password manager can generate these. To generate a random 32-byte Base64 string on Windows PowerShell, run this separately for each secret:
+Use different secrets for each setting. If upgrading from v0.9.4, keep all existing Supabase and partner settings, especially the snapshot key. Remove the obsolete SKILLMATCH_PILOT_PASSWORD only after v0.9.7 is deployed. A password manager can generate these. To generate a random 32-byte Base64 string on Windows PowerShell, run this separately for each secret:
 ```powershell
 $b=New-Object byte[] 32
 $r=[System.Security.Cryptography.RandomNumberGenerator]::Create()

@@ -245,3 +245,18 @@
 @media(max-width:960px){.login-layout{grid-template-columns:minmax(0,1fr) minmax(350px,1fr)}.login-side{padding:34px 28px}.login-main{padding:24px}.login-form{padding:27px}.login-side .mini-window{padding:15px}.login-side .mini-card{padding:12px 9px}.login-side .mini-card span{font-size:11px}}
 @media(max-width:760px){.login-layout{display:flex;flex-direction:column;min-height:100svh}.login-side{min-height:auto;padding:24px 24px 30px;gap:24px}.login-side h1{font-size:clamp(32px,7vw,42px);margin:16px 0 12px}.login-side p{font-size:14px}.login-side .brand-name{font-size:22px}.login-illustration,.login-meta{display:none}.login-main{padding:24px 16px 40px;align-items:flex-start;flex:1}.login-form{padding:24px 21px;border-radius:18px}.auth-heading-icon{width:38px;height:38px;margin-bottom:13px}.auth-heading{margin-bottom:21px}}
 @media(max-width:360px){.login-form{padding:20px 15px}.auth-options{gap:8px}.auth-switch{flex-wrap:wrap}}
+
+/* Partnership registers: separate full-width sections for each order owner. */
+.partner-register8{display:grid;gap:16px;margin-top:16px}
+.partner-register-group8{min-width:0;border:1px solid #d6e3f3;border-radius:12px;padding:14px;background:#fff;break-inside:auto}
+.partner-register-group8[data-owner="Joe"]{border-top:4px solid #1768c8}
+.partner-register-group8[data-owner="Elijah"]{border-top:4px solid #07916c}
+.partner-register-head8{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:0 0 12px;margin-bottom:10px;border-bottom:1px solid #e4ebf5}
+.partner-register-head8 h3{font-size:18px;color:#0b2449;margin:0 0 4px}
+.partner-register-owner8{font-size:12px;color:#536b87}
+.partner-register-totals8{display:flex;flex-wrap:wrap;gap:8px}
+.partner-register-totals8>div{display:grid;gap:3px;background:#f2f6fc;padding:8px 12px;border-radius:8px}
+.partner-register-totals8 small{font-size:11px;color:#536b87}
+.partner-register-totals8 strong{font-size:15px;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.partner-register-group8{padding:10px}.partner-register-totals8{width:100%}.partner-register-totals8>div{flex:1;min-width:86px;padding:7px 8px}}
+@media print{.partner-register-head8{break-after:avoid}.partner-register-group8 thead{display:table-header-group}}
