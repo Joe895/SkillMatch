@@ -13,6 +13,20 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT=dirname(fileURLToPath(import.meta.url));
 const CLOUD=cloudConfig()
+const RESET_MAIL=(()=>{
+ const key=process.env.SKILLMATCH_RESEND_API_KEY||'',from=process.env.SKILLMATCH_RESET_FROM||'',site=process.env.SKILLMATCH_PUBLIC_URL||''
+ if(!key||!from||!site)return null
+ try{const u=new URL(site);if(u.protocol!=='https:'||u.username||u.password||u.pathname!=='/'||u.search||u.hash||!from.includes('@'))return null;return {key,from,origin:u.origin}}catch{return null}
+})()
+const digestToken=t=>createHash('sha256').update(t).digest('hex')
+async function deliverReset(email,token){
+ const link=RESET_MAIL.origin+'/#reset='+token
+ try{
+  const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+RESET_MAIL.key,'Content-Type':'application/json'},body:JSON.stringify({from:RESET_MAIL.from,to:[email],subject:'Reset your SkillMatch password',text:'A password reset was requested for your SkillMatch account. Open this link within 30 minutes: '+link+'\nIf you did not request a reset, you can ignore this message.'}),redirect:'error',signal:AbortSignal.timeout(10000)})
+  if(!r.ok)console.warn('Password reset email delivery rejected; check email provider configuration.')
+ }catch{console.warn('Password reset email delivery unavailable; check email provider configuration.')}
+}
+
 if(CLOUD&&aiEnabled())throw Error('External AI is disabled for the free cloud preview. Use local review and manual QA.')
 const DATA=process.env.SKILLMATCH_DATA || (CLOUD?join(tmpdir(),'skillmatch-cloud-runtime'):join(ROOT,'data')); mkdirSync(DATA,{recursive:true,mode:0o700});
 const cloudStore=CLOUD?new CloudStore(CLOUD,DATA):null
@@ -39,6 +53,7 @@ const prohibitedPattern=/\b(?:do|complete|write|take|answer)\b.{0,55}\b(?:my|our
 const schema=`
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL,code TEXT UNIQUE NOT NULL,active INTEGER DEFAULT 1,verified INTEGER DEFAULT 1,level INTEGER DEFAULT 0,skills TEXT DEFAULT '[]',bio TEXT DEFAULT '',phone TEXT DEFAULT '',payment_method TEXT DEFAULT '',available INTEGER DEFAULT 1,capacity INTEGER DEFAULT 4,last_seen TEXT,created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS password_resets(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL UNIQUE REFERENCES users(id),expires TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,ref TEXT UNIQUE NOT NULL,customer_id TEXT NOT NULL REFERENCES users(id),writer_id TEXT REFERENCES users(id),preferred_id TEXT REFERENCES users(id),title TEXT NOT NULL,service TEXT NOT NULL,subject TEXT NOT NULL,scope TEXT NOT NULL,words INTEGER NOT NULL,pages INTEGER NOT NULL,quantity INTEGER NOT NULL,format TEXT NOT NULL,style TEXT NOT NULL,language TEXT NOT NULL,due TEXT NOT NULL,checks TEXT NOT NULL,total INTEGER NOT NULL,comp INTEGER NOT NULL,status TEXT NOT NULL,paid INTEGER DEFAULT 0,released INTEGER DEFAULT 0,revision_hold INTEGER DEFAULT 0,hold INTEGER DEFAULT 0,delivered TEXT,created TEXT NOT NULL,updated TEXT NOT NULL,revision_count INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),actor TEXT,action TEXT NOT NULL,detail TEXT NOT NULL,created TEXT NOT NULL);
@@ -65,8 +80,8 @@ CREATE INDEX IF NOT EXISTS order_customer ON orders(customer_id,status); CREATE 
 `;db.exec(schema);
 // Additive migration: existing local databases and legacy quality preferences are preserved.
 if(!all('PRAGMA table_info(orders)').some(c=>c.name==='detectors'))db.exec("ALTER TABLE orders ADD COLUMN detectors TEXT NOT NULL DEFAULT '[]'");
-run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.5-cloud-public-preview'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
-const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.5-cloud-public-preview'};
+run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.6-cloud-public-preview'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
+const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.6-cloud-public-preview'};
 for(const [k,v] of Object.entries(defaultSettings))run('INSERT OR IGNORE INTO settings VALUES(?,?)',k,JSON.stringify(v));
 const settings=()=>Object.fromEntries(all("SELECT * FROM settings WHERE key NOT LIKE 'reminder:%' AND key NOT LIKE 'payout_done_%'").map(x=>[x.key,JSON.parse(x.value)]));
 function account(a,label=a){run('INSERT OR IGNORE INTO accounts VALUES(?,?)',a,label);return a}
@@ -475,11 +490,12 @@ function insertUpload(o,u,kind,f){const fid=id();run('INSERT INTO files(id,order
 const limits=new Map();
 const rateCleanup=setInterval(()=>{const t=Date.now();for(const [k,v] of limits)if(v.end<=t)limits.delete(k)},60000);rateCleanup.unref();
 let cloudPending=0;
-const authPaths=new Set(['/api/login','/api/register']);
+const authPaths=new Set(['/api/login','/api/register','/api/forgot-password','/api/reset-password']);
 
 function limit(key,max=20,period=60000){if(!limits.has(key)&&limits.size>=10000)fail('Too many requests. Please try again later.',429);const x=limits.get(key)||{n:0,end:Date.now()+period};if(Date.now()>x.end){x.n=0;x.end=Date.now()+period}x.n++;limits.set(key,x);if(x.n>max)fail('Too many requests. Please try again later.',429)}
 function sessionUser(req){const tok=(req.headers.cookie||'').match(/(?:^|;\s*)sm_session=([a-f0-9]+)/)?.[1];if(!tok)return null;return get('SELECT u.* FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.token=? AND s.expires>? AND u.active=1',createHash('sha256').update(tok).digest('hex'),now())||null}
-function login(res,u){const token=randomBytes(32).toString('hex');run('INSERT INTO sessions VALUES(?,?,?)',createHash('sha256').update(token).digest('hex'),u.id,new Date(Date.now()+7*DAY).toISOString());res.setHeader('Set-Cookie',`sm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${CLOUD?'; Secure':''}`);setPresence(u.id,true)}
+function login(res,u,remember=false){const token=randomBytes(32).toString('hex'),duration=remember?7*DAY:12*3600000;run('INSERT INTO sessions VALUES(?,?,?)',digestToken(token),u.id,new Date(Date.now()+duration).toISOString());res.setHeader('Set-Cookie',`sm_session=${token}; HttpOnly; SameSite=Strict; Path=/${remember?'; Max-Age=604800':''}${CLOUD?'; Secure':''}`);setPresence(u.id,true)}
+
 async function body(req,maxBytes=12*1024*1024){let len=0,parts=[];for await(const p of req){len+=p.length;if(len>maxBytes)fail('Request too large.',413);parts.push(p)}try{return JSON.parse(Buffer.concat(parts).toString()||'{}')}catch{fail('Invalid JSON.')}}
 function send(res,d,status=200){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(d))}
 function financial(u){const staff=isStaff(u);if(staff)permits(u,[]);const filter=staff?'':' WHERE j.writer_id=?';const params=staff?[]:[u.id];const rows=all('SELECT j.*,o.ref AS order_ref,(SELECT COALESCE(SUM(-e.amount),0) FROM entries e WHERE e.journal_id=j.id AND e.account_id LIKE \'writer:%\') AS wallet_delta FROM journal j LEFT JOIN orders o ON j.order_id=o.id'+filter+' ORDER BY j.created DESC LIMIT 250',...params);return {balance:staff?undefined:wallet(u.id),entries:rows,payouts:all('SELECT p.*,u.code FROM payouts p JOIN users u ON u.id=p.writer_id'+(staff?'':' WHERE writer_id=?')+' ORDER BY created DESC',...params).map(x=>staff?{...x,method:undefined}:x),accounts:staff?all('SELECT a.id,a.label,COALESCE(SUM(e.amount),0) AS balance FROM accounts a LEFT JOIN entries e ON a.id=e.account_id GROUP BY a.id'):[],writers:staff?all("SELECT id,code FROM users WHERE role='writer'").map(w=>({...w,balance:wallet(w.id)})):[],expenses:staff?all('SELECT * FROM expenses ORDER BY created DESC'):[],payoutItems:all("SELECT pi.payout_id,j.id,j.kind,j.description,j.created,o.ref AS order_ref,COALESCE((SELECT SUM(-e.amount) FROM entries e WHERE e.journal_id=j.id AND e.account_id LIKE 'writer:%'),0) AS wallet_delta FROM payout_items pi JOIN payouts p ON p.id=pi.payout_id JOIN journal j ON j.id=pi.journal_id LEFT JOIN orders o ON o.id=j.order_id"+(staff?'':' WHERE p.writer_id=?')+" ORDER BY j.created",...params)}}
@@ -497,8 +513,40 @@ function performance(w){const orders=all('SELECT * FROM orders WHERE writer_id=?
 
 async function api(req,res,path,preparsed){const method=req.method,ip=req.socket.remoteAddress;const b=preparsed??(method==='POST'?await body(req,['/api/orders','/api/jobs'].includes(path)?24*1024*1024:12*1024*1024):{});let u=sessionUser(req);
  if(method!=='GET'&&req.headers.origin){try{if(new URL(req.headers.origin).host!==req.headers.host)fail('Cross-origin request rejected.',403)}catch{fail('Cross-origin request rejected.',403)}}
- if(path==='/api/runtime'&&method==='GET')return send(res,{cloud:!!CLOUD})
- if(path==='/api/login'&&method==='POST'){if(!CLOUD)limit('login:'+ip,12,60000);const email=str(b.email,254,true).toLowerCase();if(CLOUD)limit('account:'+email,8,60000);const usr=get('SELECT * FROM users WHERE email=? AND active=1',email);if(!usr||!verify(str(b.password,200,true),usr.password))fail('Invalid email or password.',401);login(res,usr);return send(res,{user:cleanUser(usr,true)})}
+ if(path==='/api/runtime'&&method==='GET')return send(res,{cloud:!!CLOUD,passwordRecovery:!!RESET_MAIL})
+ if(path==='/api/login'&&method==='POST'){if(!CLOUD)limit('login:'+ip,12,60000);const email=str(b.email,254,true).toLowerCase();if(CLOUD)limit('account:'+email,8,60000);const usr=get('SELECT * FROM users WHERE email=? AND active=1',email);if(!usr||!verify(str(b.password,200,true),usr.password))fail('Invalid email or password.',401);login(res,usr,b.remember===true);return send(res,{user:cleanUser(usr,true)})}
+ if(path==='/api/forgot-password'&&method==='POST'){
+  if(!RESET_MAIL)fail('Email recovery is not yet configured. Contact the SkillMatch administrator.',503)
+  if(!CLOUD)limit('forgot:'+ip,8,60000)
+  const email=str(b.email,254,true).toLowerCase()
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail('Enter a valid email address.')
+  limit('forgot-account:'+email,2,600000)
+  const eligible=get("SELECT id,email FROM users WHERE email=? AND active=1 AND role IN ('writer','customer')",email)
+  if(eligible){
+   const token=randomBytes(32).toString('hex')
+   tx(()=>{run('DELETE FROM password_resets WHERE user_id=? OR expires<=?',eligible.id,now());run('INSERT INTO password_resets VALUES(?,?,?)',digestToken(token),eligible.id,new Date(Date.now()+30*60000).toISOString())})
+   // Persist before sending so the link is recoverable even if the service restarts.
+   if(CLOUD)await checkpoint()
+   void deliverReset(eligible.email,token)
+  }
+  return send(res,{ok:true,message:'If an eligible account exists, a reset link will be sent. Check your inbox and spam folder.'})
+ }
+ if(path==='/api/reset-password'&&method==='POST'){
+  if(!CLOUD)limit('reset:'+ip,8,60000)
+  const token=str(b.token,64,true),pw=str(b.password,200,true)
+  if(!/^[a-f0-9]{64}$/.test(token)||pw.length<12)fail('Enter a valid reset link and a password of at least 12 characters.')
+  const hash=digestToken(token)
+  tx(()=>{
+   const r=get("SELECT r.user_id FROM password_resets r JOIN users u ON u.id=r.user_id WHERE r.token_hash=? AND r.expires>? AND u.active=1 AND u.role IN ('writer','customer')",hash,now())
+   if(!r)fail('This reset link is invalid or has expired. Request a new one.',400)
+   run('UPDATE users SET password=? WHERE id=?',pass(pw),r.user_id)
+   run('DELETE FROM password_resets WHERE user_id=?',r.user_id)
+   run('DELETE FROM sessions WHERE user_id=?',r.user_id)
+   audit(null,'password_reset',r.user_id,'Password recovery completed')
+  })
+  res.setHeader('Set-Cookie','sm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+(CLOUD?'; Secure':''))
+  return send(res,{ok:true})
+ }
  if(path==='/api/register'&&method==='POST'){if(!CLOUD)limit('register:'+ip,6,60000);const email=str(b.email,254,true).toLowerCase(),pw=str(b.password,200,true),name=str(b.name,100,true);if((CLOUD&&email.endsWith('@skillmatch.demo'))||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||pw.length<12)fail('Use a valid email and a password of at least 12 characters.');if(!['customer','writer'].includes(b.role)||!b.agree)fail('Select an account type and accept the service policy.');if(get('SELECT id FROM users WHERE email=?',email))fail('Email already registered.');u=addUser(email,name,b.role,pw,b.role==='writer'?0:1);if(u.role==='writer'){
  const topics=str(b.topics,500);
  run('INSERT INTO subjects VALUES(?,?)',u.id,topics);
@@ -795,6 +843,6 @@ const server=http.createServer(async(req,res)=>{
 })
 
 function remind(){for(const o of all("SELECT * FROM orders WHERE status='Delivered' AND id NOT IN (SELECT oid FROM jobs) AND hold=0 AND delivered IS NOT NULL")){const elapsed=Math.floor((Date.now()-Date.parse(o.delivered))/DAY);for(const day of [5,10,15,19])if(elapsed>=day&&elapsed<20){const key='reminder:'+o.id+':'+o.delivered+':'+day;if(!get('SELECT key FROM settings WHERE key=?',key))tx(()=>{run('INSERT OR IGNORE INTO settings VALUES(?,?)',key,'true');notice(o.customer_id,'Order review reminder',`Please review ${o.ref}. The review period ends in ${20-elapsed} day(s).`,o.id)})}}}
-const maintenance=()=>{expire();remind();reviewLevels();ops.tick();if(CLOUD)run('DELETE FROM sessions WHERE expires<=?',now())}
+const maintenance=()=>{expire();remind();reviewLevels();ops.tick();if(CLOUD){run('DELETE FROM sessions WHERE expires<=?',now());run('DELETE FROM password_resets WHERE expires<=?',now())}}
 const timer=setInterval(()=>{if(CLOUD){if(healthy)void enqueue(async()=>{if(!healthy)return;await cloudStore.assertCurrent();maintenance();await checkpoint()}).catch(e=>{console.error('Cloud scheduler:',e.message);storageFailure()})}else{try{maintenance()}catch(e){console.error('Scheduled task:',e.message)}}},60000);timer.unref();
 const port=Number(process.env.PORT||3000);server.listen(port,CLOUD?'0.0.0.0':'127.0.0.1',()=>console.log(`SkillMatch ${CLOUD?'public cloud preview':'local pilot'}: port ${port} (simulated money only)`));

@@ -19,12 +19,13 @@ test('encrypted checkpoint refuses wrong or modified ciphertext',()=>{
 })
 test('public cloud preview: anonymous homepage, restricted APIs, shared approvals and file evidence survive storage reset; failed upload cannot acknowledge an order',async()=>{
  let pointer={revision:'initial',path:null,previous_path:null},failUpload=false
- const objects=new Map()
+ const objects=new Map(),emails=[]
  const mock=http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://localhost'),parts=[]
   for await(const chunk of req)parts.push(chunk)
   const b=Buffer.concat(parts)
   const json=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(value))}
+  if(u.pathname==='/emails'){assert.equal(req.headers.authorization,'Bearer '+mailKey);emails.push(JSON.parse(b));return json(200,{id:randomUUID()})}
   assert.equal(req.headers.apikey,key);assert.equal(req.headers.authorization,undefined)
   if(u.pathname==='/rest/v1/skillmatch_checkpoint'&&req.method==='GET')return json(200,[pointer])
   if(u.pathname==='/rest/v1/skillmatch_checkpoint'&&req.method==='PATCH'){
@@ -49,13 +50,13 @@ test('public cloud preview: anonymous homepage, restricted APIs, shared approval
   }
   json(404,{})
  })
- const key=['sb','secret','mock',randomUUID()].join('_')
+ const key=['sb','secret','mock',randomUUID()].join('_'),mailKey=randomUUID()
  await new Promise(r=>mock.listen(0,'127.0.0.1',r))
  const mockUrl='http://127.0.0.1:'+mock.address().port
  const root=mkdtempSync(join(tmpdir(),'sm-cloud-test-'))
  const port=randomInt(44001,49000),base='http://127.0.0.1:'+port
- const preload='const original=globalThis.fetch;globalThis.fetch=(url,options)=>original(String(url).replace("https://testing.supabase.co",'+JSON.stringify(mockUrl)+'),options);'
- const env={...process.env,SKILLMATCH_CLOUD:'1',SKILLMATCH_SNAPSHOT_KEY:secret,SUPABASE_URL:'https://testing.supabase.co',SUPABASE_SECRET_KEY:key,SKILLMATCH_JOE_EMAIL:'joe@example.test',SKILLMATCH_ELIJAH_EMAIL:'elijah@example.test',SKILLMATCH_JOE_PASSWORD:'JoePrivatePilotPw-12345',SKILLMATCH_ELIJAH_PASSWORD:'ElijahPrivatePilotPw-67890',PORT:String(port),SKILLMATCH_DATA:join(root,'runtime')}
+ const preload='const original=globalThis.fetch;globalThis.fetch=(url,options)=>original(String(url).replace("https://testing.supabase.co",'+JSON.stringify(mockUrl)+').replace("https://api.resend.com",'+JSON.stringify(mockUrl)+'),options);'
+ const env={...process.env,SKILLMATCH_CLOUD:'1',SKILLMATCH_RESEND_API_KEY:mailKey,SKILLMATCH_RESET_FROM:'SkillMatch <reset@example.test>',SKILLMATCH_PUBLIC_URL:'https://skillmatch.example.test',SKILLMATCH_SNAPSHOT_KEY:secret,SUPABASE_URL:'https://testing.supabase.co',SUPABASE_SECRET_KEY:key,SKILLMATCH_JOE_EMAIL:'joe@example.test',SKILLMATCH_ELIJAH_EMAIL:'elijah@example.test',SKILLMATCH_JOE_PASSWORD:'JoePrivatePilotPw-12345',SKILLMATCH_ELIJAH_PASSWORD:'ElijahPrivatePilotPw-67890',PORT:String(port),SKILLMATCH_DATA:join(root,'runtime')}
  delete env.SKILLMATCH_PILOT_PASSWORD
  let proc,exited
  async function start(){
@@ -70,7 +71,7 @@ test('public cloud preview: anonymous homepage, restricted APIs, shared approval
   return async(path,body,expected=200)=>{
    const r=await fetch(base+'/api/'+path,{method:body===undefined?'GET':'POST',headers:{Cookie:cookie,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)})
    const c=r.headers.get('set-cookie')
-   if(c){assert.match(c,/; Secure/);cookie=c.split(';')[0]}
+   if(c){assert.match(c,/; Secure/);if(path==='login')body.remember?assert.match(c,/Max-Age=604800/):assert.doesNotMatch(c,/Max-Age/);cookie=c.split(';')[0]}
    const d=await r.json();assert.equal(r.status,expected,JSON.stringify(d));return d
   }
  }
@@ -81,13 +82,23 @@ test('public cloud preview: anonymous homepage, restricted APIs, shared approval
   assert.equal(home.headers.get('www-authenticate'),null)
   assert.match(await home.text(),/data-cloud="true"/)
   for(const path of ['/app.js','/styles.css','/favicon.svg'])assert.equal((await fetch(base+path)).status,200)
-  const app={},modal={}
-  const ctx=vm.createContext({console,document:{documentElement:{dataset:{cloud:'true'}},querySelector:q=>q==='#app'?app:q==='#modal-root'?modal:null,addEventListener(){}},window:{addEventListener(){},scrollTo(){}},localStorage:{getItem(){return null},setItem(){}},location:{href:base,hash:''},history:{pushState(){},replaceState(){}},fetch:(url,opts)=>fetch(base+url,opts),setInterval(){},clearInterval(){}})
+  const app={},modal={},pwInput={type:'password'},toggle={attrs:{},label:{},setAttribute(k,v){this.attrs[k]=v},querySelector(){return this.label}}
+  const ctx=vm.createContext({console,document:{documentElement:{dataset:{cloud:'true'}},querySelector:q=>q==='#app'?app:q==='#modal-root'?modal:q==='#auth-password'?pwInput:q==='.auth-password-toggle'?toggle:null,addEventListener(){}},window:{addEventListener(){},scrollTo(){}},localStorage:{getItem(){return null},setItem(){}},location:{href:base,hash:''},history:{pushState(){},replaceState(){}},fetch:(url,opts)=>fetch(base+url,opts),setInterval(){},clearInterval(){}})
   const js=await (await fetch(base+'/app.js')).text()
   vm.runInContext(js.trim().slice(0,-7),ctx)
   await vm.runInContext('init()',ctx)
   assert.match(app.innerHTML,/Welcome to SkillMatch/)
   assert.match(app.innerHTML,/Create account/)
+  assert.match(app.innerHTML,/Remember me/)
+  assert.match(app.innerHTML,/Forgot password/)
+  assert.match(app.innerHTML,/Show password/)
+  assert.doesNotMatch(app.innerHTML,/Use synthetic test data only/)
+  await vm.runInContext("action('toggle-password')",ctx);assert.equal(pwInput.type,'text');assert.equal(toggle.attrs['aria-pressed'],'true')
+  await vm.runInContext("action('toggle-password')",ctx);assert.equal(pwInput.type,'password')
+
+  await vm.runInContext("action('forgot-password')",ctx)
+  assert.match(app.innerHTML,/Send reset link/)
+  await vm.runInContext("action('back-login')",ctx)
   assert.doesNotMatch(app.innerHTML,/data-act="demo:/)
   vm.runInContext('S.reg=true;loginScreen()',ctx)
   assert.match(app.innerHTML,/<option value="customer"/)
@@ -104,7 +115,7 @@ test('public cloud preview: anonymous homepage, restricted APIs, shared approval
 
   const joe=client(),el=client(),writer=client(),customer=client()
   await joe('login',{email:'admin@skillmatch.demo',password:'SkillMatchDemo!2026'},401)
-  await joe('login',{email:env.SKILLMATCH_JOE_EMAIL,password:env.SKILLMATCH_JOE_PASSWORD})
+  await joe('login',{email:env.SKILLMATCH_JOE_EMAIL,password:env.SKILLMATCH_JOE_PASSWORD,remember:true})
   await el('login',{email:env.SKILLMATCH_ELIJAH_EMAIL,password:env.SKILLMATCH_ELIJAH_PASSWORD})
   const p=await joe('partners',{rows:[{ref:'430791088',pages:'10'},{ref:'012345678',pages:'10.5'}]})
   assert.deepEqual(p.recorded,[{ref:'430791088',pages:1000},{ref:'012345678',pages:1050}])
@@ -165,6 +176,26 @@ test('public cloud preview: anonymous homepage, restricted APIs, shared approval
   assert.equal((await joe('partners')).gap,2100)
   for(let n=0;n<8;n++)await stranger('login',{email:'throttle-test@example.test',password:'WrongPassword123'},401)
   await stranger('login',{email:'throttle-test@example.test',password:'WrongPassword123'},429)
+  const generic=await stranger('forgot-password',{email:'nobody@example.test'})
+  const staffReset=await stranger('forgot-password',{email:env.SKILLMATCH_JOE_EMAIL})
+  assert.deepEqual(staffReset,generic);assert.equal(emails.length,0)
+  assert.deepEqual(await stranger('forgot-password',{email:'writer@example.test'}),generic)
+  for(let i=0;i<40&&!emails.length;i++)await sleep(25)
+  assert.equal(emails.length,1);assert.deepEqual(emails[0].to,['writer@example.test'])
+  const token=emails[0].text.match(/#reset=([a-f0-9]{64})/)[1]
+  await stop();rmSync(env.SKILLMATCH_DATA,{recursive:true,force:true});await start()
+  await stranger('reset-password',{token,password:'UpdatedWriterPassword-456'})
+  await writer('me',undefined,401)
+  await stranger('reset-password',{token,password:'ReplayPassword-456'},400)
+  await writer('login',{email:'writer@example.test',password:'TestWriterPassword-123'},401)
+  await writer('login',{email:'writer@example.test',password:'UpdatedWriterPassword-456',remember:true})
+  assert.equal((await writer('finance')).balance,expectedBalance)
+  // Recovery UI and API remain honest when a provider hasn't been configured.
+  await stop();delete env.SKILLMATCH_RESEND_API_KEY;await start()
+  assert.equal((await stranger('runtime')).passwordRecovery,false)
+  await stranger('forgot-password',{email:'writer@example.test'},503)
+  await vm.runInContext("action('forgot-password')",ctx)
+  assert.match(app.innerHTML,/Email recovery is not yet available/)
   // Stale instance cannot read/overwrite state if the remote revision has changed.
   pointer={...pointer,revision:randomUUID()}
   await joe('partners',undefined,503)
