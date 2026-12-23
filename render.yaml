@@ -22,7 +22,5 @@ services:
         sync: false
       - key: SKILLMATCH_ELIJAH_PASSWORD
         sync: false
-      - key: SKILLMATCH_PILOT_PASSWORD
-        sync: false
       - key: SKILLMATCH_SNAPSHOT_KEY
         sync: false

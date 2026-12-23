@@ -1,5 +1,5 @@
 import {operations} from './operations.mjs'
-import {cloudConfig,CloudStore,pilotAuthorized,bufferedResponse} from './cloud-store.mjs'
+import {cloudConfig,CloudStore,bufferedResponse} from './cloud-store.mjs'
 import {screen} from './screen.mjs';
 import http from 'node:http';
 import {aiEnabled,aiReview} from './ai-review.mjs';
@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT=dirname(fileURLToPath(import.meta.url));
 const CLOUD=cloudConfig()
-if(CLOUD&&aiEnabled())throw Error('External AI is disabled for the free private pilot. Use local review and manual QA.')
+if(CLOUD&&aiEnabled())throw Error('External AI is disabled for the free cloud preview. Use local review and manual QA.')
 const DATA=process.env.SKILLMATCH_DATA || (CLOUD?join(tmpdir(),'skillmatch-cloud-runtime'):join(ROOT,'data')); mkdirSync(DATA,{recursive:true,mode:0o700});
 const cloudStore=CLOUD?new CloudStore(CLOUD,DATA):null
 if(cloudStore)await cloudStore.restore()
@@ -65,8 +65,8 @@ CREATE INDEX IF NOT EXISTS order_customer ON orders(customer_id,status); CREATE 
 `;db.exec(schema);
 // Additive migration: existing local databases and legacy quality preferences are preserved.
 if(!all('PRAGMA table_info(orders)').some(c=>c.name==='detectors'))db.exec("ALTER TABLE orders ADD COLUMN detectors TEXT NOT NULL DEFAULT '[]'");
-run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.4-cloud-pilot'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
-const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.4-cloud-pilot'};
+run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.5-cloud-public-preview'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
+const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.5-cloud-public-preview'};
 for(const [k,v] of Object.entries(defaultSettings))run('INSERT OR IGNORE INTO settings VALUES(?,?)',k,JSON.stringify(v));
 const settings=()=>Object.fromEntries(all("SELECT * FROM settings WHERE key NOT LIKE 'reminder:%' AND key NOT LIKE 'payout_done_%'").map(x=>[x.key,JSON.parse(x.value)]));
 function account(a,label=a){run('INSERT OR IGNORE INTO accounts VALUES(?,?)',a,label);return a}
@@ -473,7 +473,11 @@ function insertUpload(o,u,kind,f){const fid=id();run('INSERT INTO files(id,order
  audit(u,'aovce_screen',fid,{kind,route:kind==='instructions'?(safe?'cleared':f.flag?'blocked':'manual'):'final review'});
  return fid;}
 const limits=new Map();
-function limit(key,max=20,period=60000){const x=limits.get(key)||{n:0,end:Date.now()+period};if(Date.now()>x.end){x.n=0;x.end=Date.now()+period}x.n++;limits.set(key,x);if(x.n>max)fail('Too many requests. Please try again later.',429)}
+const rateCleanup=setInterval(()=>{const t=Date.now();for(const [k,v] of limits)if(v.end<=t)limits.delete(k)},60000);rateCleanup.unref();
+let cloudPending=0;
+const authPaths=new Set(['/api/login','/api/register']);
+
+function limit(key,max=20,period=60000){if(!limits.has(key)&&limits.size>=10000)fail('Too many requests. Please try again later.',429);const x=limits.get(key)||{n:0,end:Date.now()+period};if(Date.now()>x.end){x.n=0;x.end=Date.now()+period}x.n++;limits.set(key,x);if(x.n>max)fail('Too many requests. Please try again later.',429)}
 function sessionUser(req){const tok=(req.headers.cookie||'').match(/(?:^|;\s*)sm_session=([a-f0-9]+)/)?.[1];if(!tok)return null;return get('SELECT u.* FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.token=? AND s.expires>? AND u.active=1',createHash('sha256').update(tok).digest('hex'),now())||null}
 function login(res,u){const token=randomBytes(32).toString('hex');run('INSERT INTO sessions VALUES(?,?,?)',createHash('sha256').update(token).digest('hex'),u.id,new Date(Date.now()+7*DAY).toISOString());res.setHeader('Set-Cookie',`sm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${CLOUD?'; Secure':''}`);setPresence(u.id,true)}
 async function body(req,maxBytes=12*1024*1024){let len=0,parts=[];for await(const p of req){len+=p.length;if(len>maxBytes)fail('Request too large.',413);parts.push(p)}try{return JSON.parse(Buffer.concat(parts).toString()||'{}')}catch{fail('Invalid JSON.')}}
@@ -494,8 +498,8 @@ function performance(w){const orders=all('SELECT * FROM orders WHERE writer_id=?
 async function api(req,res,path,preparsed){const method=req.method,ip=req.socket.remoteAddress;const b=preparsed??(method==='POST'?await body(req,['/api/orders','/api/jobs'].includes(path)?24*1024*1024:12*1024*1024):{});let u=sessionUser(req);
  if(method!=='GET'&&req.headers.origin){try{if(new URL(req.headers.origin).host!==req.headers.host)fail('Cross-origin request rejected.',403)}catch{fail('Cross-origin request rejected.',403)}}
  if(path==='/api/runtime'&&method==='GET')return send(res,{cloud:!!CLOUD})
- if(path==='/api/login'&&method==='POST'){limit('login:'+ip,12,60000);const usr=get('SELECT * FROM users WHERE email=? AND active=1',str(b.email,254,true).toLowerCase());if(!usr||!verify(str(b.password,200,true),usr.password))fail('Invalid email or password.',401);login(res,usr);return send(res,{user:cleanUser(usr,true)})}
- if(path==='/api/register'&&method==='POST'){limit('register:'+ip,6,60000);const email=str(b.email,254,true).toLowerCase(),pw=str(b.password,200,true),name=str(b.name,100,true);if((CLOUD&&email.endsWith('@skillmatch.demo'))||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||pw.length<12)fail('Use a valid email and a password of at least 12 characters.');if(!['customer','writer'].includes(b.role)||!b.agree)fail('Select an account type and accept the service policy.');if(get('SELECT id FROM users WHERE email=?',email))fail('Email already registered.');u=addUser(email,name,b.role,pw,b.role==='writer'?0:1);if(u.role==='writer'){
+ if(path==='/api/login'&&method==='POST'){if(!CLOUD)limit('login:'+ip,12,60000);const email=str(b.email,254,true).toLowerCase();if(CLOUD)limit('account:'+email,8,60000);const usr=get('SELECT * FROM users WHERE email=? AND active=1',email);if(!usr||!verify(str(b.password,200,true),usr.password))fail('Invalid email or password.',401);login(res,usr);return send(res,{user:cleanUser(usr,true)})}
+ if(path==='/api/register'&&method==='POST'){if(!CLOUD)limit('register:'+ip,6,60000);const email=str(b.email,254,true).toLowerCase(),pw=str(b.password,200,true),name=str(b.name,100,true);if((CLOUD&&email.endsWith('@skillmatch.demo'))||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||pw.length<12)fail('Use a valid email and a password of at least 12 characters.');if(!['customer','writer'].includes(b.role)||!b.agree)fail('Select an account type and accept the service policy.');if(get('SELECT id FROM users WHERE email=?',email))fail('Email already registered.');u=addUser(email,name,b.role,pw,b.role==='writer'?0:1);if(u.role==='writer'){
  const topics=str(b.topics,500);
  run('INSERT INTO subjects VALUES(?,?)',u.id,topics);
  if(services.includes(b.skill))run('UPDATE users SET skills=? WHERE id=?',JSON.stringify([b.skill]),u.id);
@@ -595,7 +599,7 @@ async function api(req,res,path,preparsed){const method=req.method,ip=req.socket
  }
 
  if(path==='/api/logout'&&method==='POST'){setPresence(u.id,false);const tok=(req.headers.cookie||'').match(/sm_session=([a-f0-9]+)/)?.[1];if(tok)run('DELETE FROM sessions WHERE token=?',createHash('sha256').update(tok).digest('hex'));res.setHeader('Set-Cookie','sm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+(CLOUD?'; Secure':''));return send(res,{ok:true})}
- if(path==='/api/me'&&method==='GET')return send(res,{user:cleanUser(u,true),services,checks,detectors,settings:{...settings(),...(u.role==='writer'?{baseFee:undefined,unitFee:undefined}:{}),writerPercent:u.role==='admin'?25:undefined,aiConfigured:aiEnabled()},mode:CLOUD?'Private cloud pilot: test data and simulated money only':'Local pilot: simulated money; optional AI connector'});
+ if(path==='/api/me'&&method==='GET')return send(res,{user:cleanUser(u,true),services,checks,detectors,settings:{...settings(),...(u.role==='writer'?{baseFee:undefined,unitFee:undefined}:{}),writerPercent:u.role==='admin'?25:undefined,aiConfigured:aiEnabled()},mode:CLOUD?'Public cloud preview: test data and simulated money only':'Local pilot: simulated money; optional AI connector'});
  if(path==='/api/heartbeat'&&method==='POST'){setPresence(u.id,true);return send(res,{ok:true})}
  if(path==='/api/profile'&&method==='POST'){if(u.role==='writer')run('INSERT OR REPLACE INTO subjects VALUES(?,?)',u.id,str(b.topics,500));const skills=Array.isArray(b.skills)?b.skills.filter(s=>services.includes(s)):[];run('UPDATE users SET name=?,bio=?,phone=?,skills=?,available=?,capacity=?,payment_method=? WHERE id=?',str(b.name,100,true),str(b.bio,1000),str(b.phone,40),JSON.stringify(skills),b.available?1:0,int(b.capacity||4,1,20),str(b.payment_method,100),u.id);audit(u,'profile_update',u.id);return send(res,{ok:true})}
  if(path==='/api/dashboard'&&method==='GET'){expire();const orders=isStaff(u)?all('SELECT * FROM orders ORDER BY created DESC').filter(o=>u.role==='admin'||!ops.job(o)):all('SELECT * FROM orders WHERE customer_id=? OR writer_id=? ORDER BY created DESC',u.id,u.id);const vis=isStaff(u)&&!['admin','support','operations','qa','finance','compliance'].includes(u.role)?[]:orders.map(o=>orderView(o,u));const counts={};for(const o of orders){const status=openDispute(o)?'Disputed':o.status;counts[status]=(counts[status]||0)+1;}const d={orders:vis,counts,notifications:all('SELECT * FROM notifications WHERE user_id=? ORDER BY created DESC LIMIT 30',u.id),tickets:all('SELECT * FROM tickets WHERE user_id=? ORDER BY created DESC',u.id),date:now()};if(u.role==='admin')d.partner=ops.partner(u);if(u.role==='admin')d.allocation={platform:75,writer:25};if(isStaff(u)){d.metrics={customers:get("SELECT COUNT(*) n FROM users WHERE role='customer'").n,writers:get("SELECT COUNT(*) n FROM users WHERE role='writer'").n,staffOnline:all("SELECT id,last_seen FROM users WHERE role NOT IN ('customer','writer') AND active=1").filter(online).length,paid:orders.reduce((n,o)=>n+(o.paid&&o.status!=='Cancelled'?o.total:0),0),earned:orders.reduce((n,o)=>n+(o.released&&o.total?o.total-o.comp:0),0),pendingMessages:get("SELECT COUNT(*) n FROM messages WHERE status='pending'").n,pendingFiles:get("SELECT COUNT(*) n FROM files WHERE status='pending' AND kind<>'final' AND order_id IN (SELECT id FROM orders WHERE paid=1 AND status<>'Cancelled')").n,pendingQA:get("SELECT COUNT(*) n FROM qa WHERE decision='pending'").n,held:orders.reduce((n,o)=>n+(o.paid&&!o.released&&o.status!=='Cancelled'?o.total:0),0),payables:all("SELECT id FROM users WHERE role='writer'").reduce((n,w)=>n+Math.max(0,wallet(w.id)),0),expenses:get('SELECT COALESCE(SUM(amount),0) n FROM expenses').n};d.writers=all("SELECT * FROM users WHERE role='writer'").map(w=>({...cleanUser(w),...performance(w.id)}));}else if(u.role==='writer'){d.level=u.level;d.trust=trust(u);d.available=available(u,d.trust);d.wallet=wallet(u.id);d.performance=performance(u.id);d.payouts=all('SELECT * FROM payouts WHERE writer_id=? ORDER BY created DESC',u.id)}else{d.spent=orders.reduce((n,o)=>n+(o.paid&&o.status!=='Cancelled'?o.total:0),0)}
@@ -761,28 +765,36 @@ if(CLOUD){const check=get('PRAGMA quick_check');if(Object.values(check)[0]!=='ok
 const server=http.createServer(async(req,res)=>{
  const path=new URL(req.url,'http://localhost').pathname
  if(path==='/healthz'&&req.method==='GET')return send(res,{ok:healthy},healthy?200:503)
- if(CLOUD&&!pilotAuthorized(req.headers.authorization,CLOUD)){
-  res.setHeader('WWW-Authenticate','Basic realm="SkillMatch private pilot", charset="UTF-8"')
-  return send(res,{error:'Private pilot access required.'},401)
- }
  if(!CLOUD||!path.startsWith('/api/'))return handle(req,res,path)
- let parsed
- try{if(req.method==='POST')parsed=await body(req,['/api/orders','/api/jobs'].includes(path)?24*1024*1024:12*1024*1024)}
- catch(e){return send(res,{error:e.message},e.status||400)}
+ // Public status contains no business data. Other API routes fail closed unless
+ // they are explicit authentication endpoints or already have a valid session.
+ const auth=req.method==='POST'&&authPaths.has(path)
+ if(path==='/api/runtime'&&req.method==='GET')return handle(req,res,path)
+ if(!auth&&!sessionUser(req))return send(res,{error:'Please sign in.'},401)
+ if(cloudPending>=6)return send(res,{error:'Server busy. Please try again shortly.'},429)
+ cloudPending++
  try{
-  await enqueue(async()=>{
-   if(!healthy)throw Error('Checkpoint unavailable.')
-   // Read-revision check prevents a stale instance serving even reads after a new deploy.
-   await cloudStore.assertCurrent()
-   const buffered=bufferedResponse()
-   await handle(req,buffered,path,parsed)
-   await checkpoint()
-   buffered.flush(res)
-  })
- }catch(e){console.error('Cloud request failed:',e.message);storageFailure();if(!res.headersSent)send(res,{error:'Cloud storage is unavailable. Please refresh and check the register before retrying; no save has been confirmed.'},503)}
+  let parsed
+  try{
+   if(auth){limit('public:'+path,path==='/api/login'?60:12,60000);limit(path+':'+req.socket.remoteAddress,path==='/api/login'?30:8,60000)}
+   if(req.method==='POST')parsed=await body(req,auth?16*1024:['/api/orders','/api/jobs'].includes(path)?24*1024*1024:12*1024*1024)
+  }catch(e){return send(res,{error:e.message},e.status||400)}
+  try{
+   await enqueue(async()=>{
+    if(!healthy)throw Error('Checkpoint unavailable.')
+    // The private API and all mutations still pass the remote revision check.
+    await cloudStore.assertCurrent()
+    const buffered=bufferedResponse()
+    await handle(req,buffered,path,parsed)
+    await checkpoint()
+    buffered.flush(res)
+   })
+  }catch(e){console.error('Cloud request failed:',e.message);storageFailure();if(!res.headersSent)send(res,{error:'Cloud storage is unavailable. Please refresh and check the register before retrying; no save has been confirmed.'},503)}
+ }finally{cloudPending--}
+
 })
 
 function remind(){for(const o of all("SELECT * FROM orders WHERE status='Delivered' AND id NOT IN (SELECT oid FROM jobs) AND hold=0 AND delivered IS NOT NULL")){const elapsed=Math.floor((Date.now()-Date.parse(o.delivered))/DAY);for(const day of [5,10,15,19])if(elapsed>=day&&elapsed<20){const key='reminder:'+o.id+':'+o.delivered+':'+day;if(!get('SELECT key FROM settings WHERE key=?',key))tx(()=>{run('INSERT OR IGNORE INTO settings VALUES(?,?)',key,'true');notice(o.customer_id,'Order review reminder',`Please review ${o.ref}. The review period ends in ${20-elapsed} day(s).`,o.id)})}}}
 const maintenance=()=>{expire();remind();reviewLevels();ops.tick();if(CLOUD)run('DELETE FROM sessions WHERE expires<=?',now())}
 const timer=setInterval(()=>{if(CLOUD){if(healthy)void enqueue(async()=>{if(!healthy)return;await cloudStore.assertCurrent();maintenance();await checkpoint()}).catch(e=>{console.error('Cloud scheduler:',e.message);storageFailure()})}else{try{maintenance()}catch(e){console.error('Scheduled task:',e.message)}}},60000);timer.unref();
-const port=Number(process.env.PORT||3000);server.listen(port,CLOUD?'0.0.0.0':'127.0.0.1',()=>console.log(`SkillMatch local pilot: http://127.0.0.1:${port} (simulated money only)`));
+const port=Number(process.env.PORT||3000);server.listen(port,CLOUD?'0.0.0.0':'127.0.0.1',()=>console.log(`SkillMatch ${CLOUD?'public cloud preview':'local pilot'}: port ${port} (simulated money only)`));

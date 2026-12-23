@@ -1,6 +1,6 @@
 // Durable single-instance pilot store. Supabase Storage holds encrypted SQLite
 // checkpoints; its private Postgres pointer provides optimistic concurrency control.
-import {randomBytes,randomUUID,createCipheriv,createDecipheriv,createHash,timingSafeEqual} from 'node:crypto'
+import {randomBytes,randomUUID,createCipheriv,createDecipheriv,createHash} from 'node:crypto'
 import {gzipSync,gunzipSync} from 'node:zlib'
 import {backup} from 'node:sqlite'
 import {readFileSync,writeFileSync,rmSync,mkdirSync,statSync} from 'node:fs'
@@ -10,7 +10,6 @@ const LIMIT=30*1024*1024, RAW_LIMIT=80*1024*1024
 const BUCKET='skillmatch-checkpoints'
 const MAGIC=Buffer.from('SMC1')
 const hash=value=>createHash('sha256').update(value).digest()
-export const equal=(a,b)=>timingSafeEqual(hash(String(a)),hash(String(b)))
 function required(env,key,min=1){
  const v=env[key]||''
  if(v.length<min)throw Error('Missing or too short environment variable: '+key)
@@ -23,22 +22,14 @@ export function cloudConfig(env=process.env){
  if(url.protocol!=='https:'||!url.hostname.endsWith('.supabase.co')||url.pathname!=='/'||url.search||url.hash||url.username||url.password)throw Error('Set SUPABASE_URL to your HTTPS Supabase project URL.')
  const joeEmail=required(env,'SKILLMATCH_JOE_EMAIL').trim().toLowerCase(),elijahEmail=required(env,'SKILLMATCH_ELIJAH_EMAIL').trim().toLowerCase()
  for(const email of [joeEmail,elijahEmail])if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.endsWith('@skillmatch.demo'))throw Error('Use real, distinct partner login emails.')
- const joePassword=required(env,'SKILLMATCH_JOE_PASSWORD',16),elijahPassword=required(env,'SKILLMATCH_ELIJAH_PASSWORD',16),gate=required(env,'SKILLMATCH_PILOT_PASSWORD',20),key=required(env,'SKILLMATCH_SNAPSHOT_KEY',32)
- const secrets=[joePassword,elijahPassword,gate,key]
+ const joePassword=required(env,'SKILLMATCH_JOE_PASSWORD',16),elijahPassword=required(env,'SKILLMATCH_ELIJAH_PASSWORD',16),key=required(env,'SKILLMATCH_SNAPSHOT_KEY',32)
+ const secrets=[joePassword,elijahPassword,key]
  if(joeEmail===elijahEmail||new Set(secrets).size!==secrets.length||secrets.some(x=>/SkillMatchDemo/i.test(x)||x.length>200))throw Error('Use unique strong credentials, never the public demo password.')
  const serviceKey=env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_ROLE_KEY||''
  if(serviceKey.startsWith('sb_secret_')&&serviceKey.length>=20){}else{
   try{if(JSON.parse(Buffer.from(serviceKey.split('.')[1],'base64url')).role!=='service_role')throw Error()}catch{throw Error('Set SUPABASE_SECRET_KEY to a server-only sb_secret_ key (or a legacy service_role JWT). Never use a publishable/anon key.')}
  }
- return {url:url.origin,serviceKey,key,gate,joeEmail,elijahEmail,joePassword,elijahPassword}
-}
-export function pilotAuthorized(header,config){
- if(!config)return true
- try{
-  if(!header?.startsWith('Basic '))return false
-  const decoded=Buffer.from(header.slice(6),'base64').toString('utf8'),i=decoded.indexOf(':')
-  return i>=0&&equal(decoded.slice(0,i),'pilot')&&equal(decoded.slice(i+1),config.gate)
- }catch{return false}
+ return {url:url.origin,serviceKey,key,joeEmail,elijahEmail,joePassword,elijahPassword}
 }
 export function seal(bytes,key){
  if(bytes.length>RAW_LIMIT)throw Error('Pilot database size limit reached. Upgrade storage before entering more records.')

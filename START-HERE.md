@@ -1,4 +1,4 @@
-> **Cloud deployment:** For the v0.9.4 private free pilot, start with [DEPLOY-FREE.md](DEPLOY-FREE.md). The instructions below describe the original local mode. Do not expose local demo mode online.
+> **Cloud deployment:** For the v0.9.5 public cloud preview, start with [DEPLOY-FREE.md](DEPLOY-FREE.md). The instructions below describe the original local mode. Do not expose local demo mode online.
 
 # SkillMatch 0.9.3 • Local pilot
 

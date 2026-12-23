@@ -1,1 +1,1 @@
-{"name":"skillmatch-launcher","private":true,"version":"0.9.4","scripts":{"start":"node skillmatch/server.mjs","test":"npm --prefix skillmatch test"}}
+{"name":"skillmatch-launcher","private":true,"version":"0.9.5","scripts":{"start":"node skillmatch/server.mjs","test":"npm --prefix skillmatch test"}}

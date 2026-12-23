@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import vm from 'node:vm'
 import {spawn} from 'node:child_process'
 import {mkdtempSync,rmSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -16,7 +17,7 @@ test('encrypted checkpoint refuses wrong or modified ciphertext',()=>{
  a[a.length-1]^=1;assert.throws(()=>unseal(a,secret))
  assert.throws(()=>cloudConfig({RENDER:'true'}),/requires/)
 })
-test('cloud pilot: shared approvals and file evidence survive storage reset; failed upload cannot acknowledge an order',async()=>{
+test('public cloud preview: anonymous homepage, restricted APIs, shared approvals and file evidence survive storage reset; failed upload cannot acknowledge an order',async()=>{
  let pointer={revision:'initial',path:null,previous_path:null},failUpload=false
  const objects=new Map()
  const mock=http.createServer(async(req,res)=>{
@@ -48,14 +49,14 @@ test('cloud pilot: shared approvals and file evidence survive storage reset; fai
   }
   json(404,{})
  })
- const key = ['sb','secret','mock',randomUUID()].join('_')
+ const key=['sb','secret','mock',randomUUID()].join('_')
  await new Promise(r=>mock.listen(0,'127.0.0.1',r))
  const mockUrl='http://127.0.0.1:'+mock.address().port
  const root=mkdtempSync(join(tmpdir(),'sm-cloud-test-'))
  const port=randomInt(44001,49000),base='http://127.0.0.1:'+port
  const preload='const original=globalThis.fetch;globalThis.fetch=(url,options)=>original(String(url).replace("https://testing.supabase.co",'+JSON.stringify(mockUrl)+'),options);'
- const env={...process.env,SKILLMATCH_CLOUD:'1',SKILLMATCH_SNAPSHOT_KEY:secret,SUPABASE_URL:'https://testing.supabase.co',SUPABASE_SECRET_KEY:key,SKILLMATCH_JOE_EMAIL:'joe@example.test',SKILLMATCH_ELIJAH_EMAIL:'elijah@example.test',SKILLMATCH_JOE_PASSWORD:'JoePrivatePilotPw-12345',SKILLMATCH_ELIJAH_PASSWORD:'ElijahPrivatePilotPw-67890',SKILLMATCH_PILOT_PASSWORD:'PrivateGatePassword-987654',PORT:String(port),SKILLMATCH_DATA:join(root,'runtime')}
- const basic='Basic '+Buffer.from('pilot:'+env.SKILLMATCH_PILOT_PASSWORD).toString('base64')
+ const env={...process.env,SKILLMATCH_CLOUD:'1',SKILLMATCH_SNAPSHOT_KEY:secret,SUPABASE_URL:'https://testing.supabase.co',SUPABASE_SECRET_KEY:key,SKILLMATCH_JOE_EMAIL:'joe@example.test',SKILLMATCH_ELIJAH_EMAIL:'elijah@example.test',SKILLMATCH_JOE_PASSWORD:'JoePrivatePilotPw-12345',SKILLMATCH_ELIJAH_PASSWORD:'ElijahPrivatePilotPw-67890',PORT:String(port),SKILLMATCH_DATA:join(root,'runtime')}
+ delete env.SKILLMATCH_PILOT_PASSWORD
  let proc,exited
  async function start(){
   proc=spawn(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(preload),'server.mjs'],{env,stdio:'inherit'})
@@ -67,7 +68,7 @@ test('cloud pilot: shared approvals and file evidence survive storage reset; fai
  function client(){
   let cookie=''
   return async(path,body,expected=200)=>{
-   const r=await fetch(base+'/api/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:basic,Cookie:cookie,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)})
+   const r=await fetch(base+'/api/'+path,{method:body===undefined?'GET':'POST',headers:{Cookie:cookie,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)})
    const c=r.headers.get('set-cookie')
    if(c){assert.match(c,/; Secure/);cookie=c.split(';')[0]}
    const d=await r.json();assert.equal(r.status,expected,JSON.stringify(d));return d
@@ -75,8 +76,32 @@ test('cloud pilot: shared approvals and file evidence survive storage reset; fai
  }
  try{
   await start()
-  assert.equal((await fetch(base)).status,401)
-  assert.match(await (await fetch(base,{headers:{Authorization:basic}})).text(),/data-cloud="true"/)
+  const home=await fetch(base)
+  assert.equal(home.status,200)
+  assert.equal(home.headers.get('www-authenticate'),null)
+  assert.match(await home.text(),/data-cloud="true"/)
+  for(const path of ['/app.js','/styles.css','/favicon.svg'])assert.equal((await fetch(base+path)).status,200)
+  const app={},modal={}
+  const ctx=vm.createContext({console,document:{documentElement:{dataset:{cloud:'true'}},querySelector:q=>q==='#app'?app:q==='#modal-root'?modal:null,addEventListener(){}},window:{addEventListener(){},scrollTo(){}},localStorage:{getItem(){return null},setItem(){}},location:{href:base,hash:''},history:{pushState(){},replaceState(){}},fetch:(url,opts)=>fetch(base+url,opts),setInterval(){},clearInterval(){}})
+  const js=await (await fetch(base+'/app.js')).text()
+  vm.runInContext(js.trim().slice(0,-7),ctx)
+  await vm.runInContext('init()',ctx)
+  assert.match(app.innerHTML,/Welcome to SkillMatch/)
+  assert.match(app.innerHTML,/Create account/)
+  assert.doesNotMatch(app.innerHTML,/data-act="demo:/)
+  vm.runInContext('S.reg=true;loginScreen()',ctx)
+  assert.match(app.innerHTML,/<option value="customer"/)
+  assert.match(app.innerHTML,/<option value="writer"/)
+  const revisionBeforeAnonymous=pointer.revision
+  const stranger=client()
+  for(const path of ['me','dashboard','partners','users','finance','invoices','jobs','orders','files/nonexistent','audit'])await stranger(path,undefined,401)
+  await stranger('partners',{rows:[{ref:'999999999',pages:'7'}]},401)
+  await stranger('register',{email:'imposter@example.test',name:'Imposter',role:'admin',password:'NotAdminTestPassword123',agree:true},400)
+  assert.equal(pointer.revision,revisionBeforeAnonymous)
+  const oversized=await fetch(base+'/api/login',{method:'POST',body:JSON.stringify({email:'x'.repeat(17000)})})
+  assert.equal(oversized.status,413)
+
+
   const joe=client(),el=client(),writer=client(),customer=client()
   await joe('login',{email:'admin@skillmatch.demo',password:'SkillMatchDemo!2026'},401)
   await joe('login',{email:env.SKILLMATCH_JOE_EMAIL,password:env.SKILLMATCH_JOE_PASSWORD})
@@ -92,11 +117,20 @@ test('cloud pilot: shared approvals and file evidence survive storage reset; fai
   await writer('register',{email:'writer@example.test',name:'Test Writer',role:'writer',password:'TestWriterPassword-123',agree:true,skill:'Proofreading',topics:'Business'})
   await customer('register',{email:'customer@example.test',name:'Test Customer',role:'customer',password:'TestCustomerPassword-123',agree:true})
   await writer('partners',undefined,403)
+  await customer('partners',undefined,403)
+  await customer('users',undefined,403)
+  await writer('staff-create',{name:'Escalation'},403)
+  await customer('finance',undefined,403)
+  await writer('logout',{})
+  await writer('me',undefined,401)
+  await writer('login',{email:'writer@example.test',password:'TestWriterPassword-123'})
   assert.equal((await customer('dashboard')).orders.length,0)
   const w=(await writer('me')).user
   await joe('user-update',{id:w.id,level:2,reason:'Verified synthetic test writer',verified:true,active:true})
   const form={title:'Proofread a company notice',service:'Proofreading',subject:'Business communications',scope:'Correct punctuation and grammar; preserve original ideas.',words:20,pages:1,quantity:1,format:'TXT',style:'As supplied',language:'English',due:new Date(Date.now()+4*86400000).toISOString(),checks:['Word count','Spelling & grammar'],agree:true}
   const created=await customer('orders',form),ep='orders/'+created.id
+  await stranger(ep,undefined,401)
+  await writer(ep,undefined,404)
   await customer(ep+'/pay',{})
   await joe(ep+'/assign',{writer:w.id,reviewed:true})
   await writer(ep+'/accept',{})
@@ -129,6 +163,8 @@ test('cloud pilot: shared approvals and file evidence survive storage reset; fai
   rmSync(env.SKILLMATCH_DATA,{recursive:true,force:true});await start()
   assert.ok(!(await joe('partners')).list.some(x=>x.ref==='999999999'))
   assert.equal((await joe('partners')).gap,2100)
+  for(let n=0;n<8;n++)await stranger('login',{email:'throttle-test@example.test',password:'WrongPassword123'},401)
+  await stranger('login',{email:'throttle-test@example.test',password:'WrongPassword123'},429)
   // Stale instance cannot read/overwrite state if the remote revision has changed.
   pointer={...pointer,revision:randomUUID()}
   await joe('partners',undefined,503)
