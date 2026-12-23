@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: skillmatch
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: SKILLMATCH_CLOUD
+        value: "1"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: SKILLMATCH_JOE_EMAIL
+        sync: false
+      - key: SKILLMATCH_ELIJAH_EMAIL
+        sync: false
+      - key: SKILLMATCH_JOE_PASSWORD
+        sync: false
+      - key: SKILLMATCH_ELIJAH_PASSWORD
+        sync: false
+      - key: SKILLMATCH_PILOT_PASSWORD
+        sync: false
+      - key: SKILLMATCH_SNAPSHOT_KEY
+        sync: false

@@ -1,0 +1,14 @@
+{
+  "name": "skillmatch",
+  "version": "0.9.4",
+  "private": true,
+  "type": "module",
+  "description": "SkillMatch local marketplace pilot",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
