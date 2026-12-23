@@ -269,3 +269,10 @@
 .partner-stat-link8 .icon{flex-shrink:0}
 #reg8{scroll-margin-top:92px}
 @media print{.workspace8 .stats8>.partner-stat8{display:grid!important}.partner-stat-link8{display:none}}
+
+/* Multiple primary services on both registration and account management. */
+.multi-services{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;max-height:270px;overflow:auto;border:1px solid #cfdaec;border-radius:9px;padding:10px;background:#fff}
+.multi-services .checkline{display:flex;align-items:flex-start;gap:7px;font-size:12px;line-height:1.4;padding:7px;margin:0;border-radius:6px;color:#152d52;cursor:pointer}
+.multi-services .checkline:hover{background:#eaf3ff}
+.multi-services input[type=checkbox]{width:16px;height:16px;flex:0 0 16px;accent-color:#005cf0;margin:1px 0 0}
+@media(max-width:480px){.multi-services{grid-template-columns:1fr}}

@@ -27,8 +27,15 @@ export function operations({db,get,all,run,tx,now,id,fail,str,int,addUser,notice
  CREATE TABLE IF NOT EXISTS automation(id INTEGER PRIMARY KEY,enabled INTEGER,actor TEXT);
  CREATE TABLE IF NOT EXISTS manual_bonus(ref TEXT PRIMARY KEY);
  `)
- const joe=get("SELECT id FROM users WHERE email=?",partnerEmails?.[0]||'admin@skillmatch.demo').id
- const elijah=(get("SELECT id FROM users WHERE email=?",partnerEmails?.[1]||'elijah@skillmatch.demo')||(!cloudMode&&addUser('elijah@skillmatch.demo','Elijah','admin','SkillMatchDemo!2026'))).id
+ const partnerId=(name,email)=>{
+  const mapped=get('SELECT user_id FROM partner_identities WHERE name=?',name)
+  if(mapped)return mapped.user_id
+  const u=get('SELECT id FROM users WHERE email=?',email)||(!cloudMode&&name==='Elijah'&&addUser(email,'Elijah','admin','SkillMatchDemo!2026'))
+  if(!u)fail('Missing partner identity.')
+  run('INSERT INTO partner_identities VALUES(?,?)',name,u.id);return u.id
+ }
+ const joe=partnerId('Joe',partnerEmails?.[0]||'admin@skillmatch.demo')
+ const elijah=partnerId('Elijah',partnerEmails?.[1]||'elijah@skillmatch.demo')
  run("UPDATE users SET name='Joe' WHERE id=? AND name='Demo Administrator'",joe)
  const partner=u=>u.id===joe?'Joe':u.id===elijah?'Elijah':''
  function owner(u){if(!partner(u)||u.role!=='admin')fail('Partner access only.',403)}

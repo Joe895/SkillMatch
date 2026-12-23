@@ -79,9 +79,12 @@ CREATE TABLE IF NOT EXISTS expenses(id TEXT PRIMARY KEY,amount INTEGER NOT NULL,
 CREATE INDEX IF NOT EXISTS order_customer ON orders(customer_id,status); CREATE INDEX IF NOT EXISTS order_writer ON orders(writer_id,status); CREATE INDEX IF NOT EXISTS message_order ON messages(order_id,created); CREATE INDEX IF NOT EXISTS file_order ON files(order_id); CREATE INDEX IF NOT EXISTS entries_account ON entries(account_id); CREATE INDEX IF NOT EXISTS notice_user ON notifications(user_id,created);
 `;db.exec(schema);
 // Additive migration: existing local databases and legacy quality preferences are preserved.
+if(!all('PRAGMA table_info(users)').some(c=>c.name==='archived_at'))db.exec("ALTER TABLE users ADD COLUMN archived_at TEXT");
+db.exec("CREATE TABLE IF NOT EXISTS partner_identities(name TEXT PRIMARY KEY CHECK(name IN ('Joe','Elijah')),user_id TEXT UNIQUE NOT NULL REFERENCES users(id))");
+
 if(!all('PRAGMA table_info(orders)').some(c=>c.name==='detectors'))db.exec("ALTER TABLE orders ADD COLUMN detectors TEXT NOT NULL DEFAULT '[]'");
-run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.8-cloud-public-preview'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
-const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.8-cloud-public-preview'};
+run("INSERT INTO settings(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify('0.9.9-cloud-public-preview'));for(const t of ['journal','entries','audit'])for(const op of ['UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS protect_${t}_${op} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT,'Posted financial and audit records cannot be changed'); END;`);
+const defaultSettings={baseFee:40000,unitFee:30000,writerPercent:25,reviewDays:20,assignmentLimit:4,payoutDays:[5,20],qaMode:'Human approval required',supportHours:'24/7',version:'0.9.9-cloud-public-preview'};
 for(const [k,v] of Object.entries(defaultSettings))run('INSERT OR IGNORE INTO settings VALUES(?,?)',k,JSON.stringify(v));
 const settings=()=>Object.fromEntries(all("SELECT * FROM settings WHERE key NOT LIKE 'reminder:%' AND key NOT LIKE 'payout_done_%'").map(x=>[x.key,JSON.parse(x.value)]));
 function account(a,label=a){run('INSERT OR IGNORE INTO accounts VALUES(?,?)',a,label);return a}
@@ -111,16 +114,25 @@ function settle(o,u,reason,creditDate=now()){if(o.status!=='Delivered'||o.hold)f
 function expire(date=new Date()){const cutoff=new Date(date.getTime()-20*DAY).toISOString();return tx(()=>{let n=0;for(const o of all("SELECT * FROM orders WHERE status='Delivered' AND id NOT IN (SELECT oid FROM jobs) AND hold=0 AND delivered IS NOT NULL AND delivered<=?",cutoff)){settle(o,null,'20-day customer review period expired');n++}return n})}
 function acceptRevision(o,r,u){if(!['Delivered','Completed'].includes(o.status)||r.status!=='Pending')fail('Revision is no longer eligible.');const count=o.revision_count+1; if(o.released&&!o.revision_hold){journal('revision_reserve','reserve:'+o.id+':'+count,o.id,o.writer_id,'Eligible revision: earnings reserved',[['writer:'+o.writer_id,o.comp],['reserve:'+o.id,-o.comp]]);run('UPDATE orders SET revision_hold=1 WHERE id=?',o.id)}run('UPDATE orders SET revision_count=?,hold=0 WHERE id=?',count,o.id);run("UPDATE revisions SET status='Accepted',decision=? WHERE id=?",'Approved by support',r.id);state(o,'Revision',u,r.reason);notice(o.writer_id,'Revision required','Review the accepted revision request in your order.',o.id);notice(o.customer_id,'Revision accepted','Your writer has been notified.',o.id)}
 function addUser(email,name,role,pw,verified=1){const uid=id();const prefix=role==='customer'?'C':role==='writer'?'W':'S';const code=prefix+'-'+randomBytes(3).toString('hex').toUpperCase();run('INSERT INTO users(id,email,name,password,role,code,verified,created) VALUES(?,?,?,?,?,?,?,?)',uid,email,name,pass(pw),role,code,verified,now());return get('SELECT * FROM users WHERE id=?',uid)}
+function validatedSkills(value,required=false){
+ if(!Array.isArray(value)||value.length>services.length||value.some(x=>!services.includes(x)))fail('Select listed services only.');
+ const chosen=[...new Set(value)];if(required&&!chosen.length)fail('Choose at least one primary service.');return chosen
+}
+function revokeCredentials(uid){run('DELETE FROM sessions WHERE user_id=?',uid);run('DELETE FROM password_resets WHERE user_id=?',uid)}
+function reauth(u,b){limit('reauth:'+u.id,8,60000);if(!verify(str(b.currentPassword,200,true),u.password))fail('Current password is incorrect.',403)}
+function validEmail(value){const email=str(value,254,true).toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||(CLOUD&&email.endsWith('@skillmatch.demo')))fail('Enter a valid email address.');return email}
+function accountDetails(x){return {...cleanUser(x,true),created:x.created,last_seen:x.last_seen,archived_at:x.archived_at,topics:get('SELECT topics FROM subjects WHERE writer=?',x.id)?.topics||''}}
 function seed(){
  if(CLOUD){
   tx(()=>{
    const existing=get('SELECT id FROM users LIMIT 1')
    for(const [email,name,pw] of [[CLOUD.joeEmail,'Joe',CLOUD.joePassword],[CLOUD.elijahEmail,'Elijah',CLOUD.elijahPassword]]){
-    const u=get('SELECT * FROM users WHERE email=?',email)
-    if(!u){if(existing)throw Error('Partner account missing from checkpoint. This pilot does not silently migrate or replace existing identities.');addUser(email,name,'admin',pw)}
-    else{if(u.role!=='admin'||!u.active)throw Error('Partner account is not an active administrator.')
-     if(!verify(pw,u.password)){run('UPDATE users SET password=? WHERE id=?',pass(pw),u.id);run('DELETE FROM sessions WHERE user_id=?',u.id)}
-    }
+    const mapped=get('SELECT user_id FROM partner_identities WHERE name=?',name)
+    let u=mapped?get('SELECT * FROM users WHERE id=?',mapped.user_id):get('SELECT * FROM users WHERE email=?',email)
+    if(!u){if(existing||mapped)throw Error('Partner account missing from checkpoint. Restore the existing identity.');u=addUser(email,name,'admin',pw)}
+    if(u.role!=='admin'||!u.active||u.archived_at)throw Error('Partner account is not an active administrator.')
+    run('INSERT OR IGNORE INTO partner_identities VALUES(?,?)',name,u.id)
+    // The configured passwords are bootstrap credentials, never resets of living accounts.
    }
   })
   return
@@ -547,12 +559,27 @@ async function api(req,res,path,preparsed){const method=req.method,ip=req.socket
   res.setHeader('Set-Cookie','sm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+(CLOUD?'; Secure':''))
   return send(res,{ok:true})
  }
- if(path==='/api/register'&&method==='POST'){if(!CLOUD)limit('register:'+ip,6,60000);const email=str(b.email,254,true).toLowerCase(),pw=str(b.password,200,true),name=str(b.name,100,true);if((CLOUD&&email.endsWith('@skillmatch.demo'))||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||pw.length<12)fail('Use a valid email and a password of at least 12 characters.');if(!['customer','writer'].includes(b.role)||!b.agree)fail('Select an account type and accept the service policy.');if(get('SELECT id FROM users WHERE email=?',email))fail('Email already registered.');u=addUser(email,name,b.role,pw,b.role==='writer'?0:1);if(u.role==='writer'){
- const topics=str(b.topics,500);
- run('INSERT INTO subjects VALUES(?,?)',u.id,topics);
- if(services.includes(b.skill))run('UPDATE users SET skills=? WHERE id=?',JSON.stringify([b.skill]),u.id);
- }login(res,u);audit(u,'register',u.id);return send(res,{user:cleanUser(u,true)})}
+ if(path==='/api/register'&&method==='POST'){if(!CLOUD)limit('register:'+ip,6,60000);const email=str(b.email,254,true).toLowerCase(),pw=str(b.password,200,true),name=str(b.name,100,true);if((CLOUD&&email.endsWith('@skillmatch.demo'))||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||pw.length<12)fail('Use a valid email and a password of at least 12 characters.');if(!['customer','writer'].includes(b.role)||!b.agree)fail('Select an account type and accept the service policy.');if(get('SELECT id FROM users WHERE email=?',email))fail('Email already registered.');const skills=b.role==='writer'?validatedSkills(b.skills??(b.skill?[b.skill]:[]),true):[],topics=b.role==='writer'?str(b.topics,500):'';
+ u=tx(()=>{const created=addUser(email,name,b.role,pw,b.role==='writer'?0:1);if(created.role==='writer'){run('INSERT INTO subjects VALUES(?,?)',created.id,topics);run('UPDATE users SET skills=? WHERE id=?',JSON.stringify(skills),created.id)}return get('SELECT * FROM users WHERE id=?',created.id)});
+ login(res,u);audit(u,'register',u.id);return send(res,{user:cleanUser(u,true)})}
  if(!u)fail('Please sign in.',401);
+ if(path==='/api/change-login'&&method==='POST'){
+  if(b.id!==undefined||b.user_id!==undefined)fail('Only your own login can be changed.',403);
+  reauth(u,b);
+  const email=validEmail(b.email),pw=str(b.newPassword,200);
+  if(b.confirmEmail!==email)fail('Confirm the new email address.');
+  if(pw&&(pw.length<(u.role==='admin'?16:12)||pw!==b.confirmPassword||verify(pw,u.password)||/SkillMatchDemo/i.test(pw)))fail('Choose a different strong password (16 characters for administrators, 12 for other users) and confirm it.');
+  if(email===u.email&&!pw)fail('Change your email or password first.');
+  if(get('SELECT id FROM users WHERE email=? AND id<>?',email,u.id))fail('Email already registered.',409);
+  tx(()=>{
+   run('UPDATE users SET email=?,password=? WHERE id=?',email,pw?pass(pw):u.password,u.id);
+   revokeCredentials(u.id);audit(u,'login_changed',u.id,'Email changed: '+(email!==u.email?'yes':'no')+'; password changed: '+(pw?'yes':'no')+'; sessions revoked');
+   if(u.role==='admin')for(const peer of all("SELECT id FROM users WHERE role='admin' AND id<>? AND active=1",u.id))notice(peer.id,'Administrator security update',(ops.partner(u)||u.code)+' changed their own login credentials. Previous sessions were revoked.');
+  });
+  res.setHeader('Set-Cookie','sm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+(CLOUD?'; Secure':''));
+  return send(res,{ok:true})
+ }
+
  if(['/api/jobs','/api/invoices','/api/partners'].includes(path))return send(res,tx(()=>ops.route(u,path.slice(5),b)));
   if(path==='/api/withdraw'&&method==='POST'){
   withdraw(u,b);return send(res,{ok:true});
@@ -649,7 +676,7 @@ async function api(req,res,path,preparsed){const method=req.method,ip=req.socket
  if(path==='/api/logout'&&method==='POST'){setPresence(u.id,false);const tok=(req.headers.cookie||'').match(/sm_session=([a-f0-9]+)/)?.[1];if(tok)run('DELETE FROM sessions WHERE token=?',createHash('sha256').update(tok).digest('hex'));res.setHeader('Set-Cookie','sm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+(CLOUD?'; Secure':''));return send(res,{ok:true})}
  if(path==='/api/me'&&method==='GET')return send(res,{user:cleanUser(u,true),services,checks,detectors,settings:{...settings(),...(u.role==='writer'?{baseFee:undefined,unitFee:undefined}:{}),writerPercent:u.role==='admin'?25:undefined,aiConfigured:aiEnabled()},mode:CLOUD?'Public cloud preview: test data and simulated money only':'Local pilot: simulated money; optional AI connector'});
  if(path==='/api/heartbeat'&&method==='POST'){setPresence(u.id,true);return send(res,{ok:true})}
- if(path==='/api/profile'&&method==='POST'){if(u.role==='writer')run('INSERT OR REPLACE INTO subjects VALUES(?,?)',u.id,str(b.topics,500));const skills=Array.isArray(b.skills)?b.skills.filter(s=>services.includes(s)):[];run('UPDATE users SET name=?,bio=?,phone=?,skills=?,available=?,capacity=?,payment_method=? WHERE id=?',str(b.name,100,true),str(b.bio,1000),str(b.phone,40),JSON.stringify(skills),b.available?1:0,int(b.capacity||4,1,20),str(b.payment_method,100),u.id);audit(u,'profile_update',u.id);return send(res,{ok:true})}
+ if(path==='/api/profile'&&method==='POST'){tx(()=>{const skills=u.role==='writer'?validatedSkills(b.skills??[]):[];if(u.role==='writer')run('INSERT OR REPLACE INTO subjects VALUES(?,?)',u.id,str(b.topics,500));run('UPDATE users SET name=?,bio=?,phone=?,skills=?,available=?,capacity=?,payment_method=? WHERE id=?',str(b.name,100,true),str(b.bio,1000),str(b.phone,40),JSON.stringify(skills),b.available?1:0,int(b.capacity||4,1,20),str(b.payment_method,100),u.id);audit(u,'profile_update',u.id)});return send(res,{ok:true})}
  if(path==='/api/dashboard'&&method==='GET'){expire();const orders=isStaff(u)?all('SELECT * FROM orders ORDER BY created DESC').filter(o=>u.role==='admin'||!ops.job(o)):all('SELECT * FROM orders WHERE customer_id=? OR writer_id=? ORDER BY created DESC',u.id,u.id);const vis=isStaff(u)&&!['admin','support','operations','qa','finance','compliance'].includes(u.role)?[]:orders.map(o=>orderView(o,u));const counts={};for(const o of orders){const status=openDispute(o)?'Disputed':o.status;counts[status]=(counts[status]||0)+1;}const d={orders:vis,counts,notifications:all('SELECT * FROM notifications WHERE user_id=? ORDER BY created DESC LIMIT 30',u.id),tickets:all('SELECT * FROM tickets WHERE user_id=? ORDER BY created DESC',u.id),date:now()};if(u.role==='admin')d.partner=ops.partner(u);if(u.role==='admin')d.allocation={platform:75,writer:25};if(isStaff(u)){d.metrics={customers:get("SELECT COUNT(*) n FROM users WHERE role='customer'").n,writers:get("SELECT COUNT(*) n FROM users WHERE role='writer'").n,staffOnline:all("SELECT id,last_seen FROM users WHERE role NOT IN ('customer','writer') AND active=1").filter(online).length,paid:orders.reduce((n,o)=>n+(o.paid&&o.status!=='Cancelled'?o.total:0),0),earned:orders.reduce((n,o)=>n+(o.released&&o.total?o.total-o.comp:0),0),pendingMessages:get("SELECT COUNT(*) n FROM messages WHERE status='pending'").n,pendingFiles:get("SELECT COUNT(*) n FROM files WHERE status='pending' AND kind<>'final' AND order_id IN (SELECT id FROM orders WHERE paid=1 AND status<>'Cancelled')").n,pendingQA:get("SELECT COUNT(*) n FROM qa WHERE decision='pending'").n,held:orders.reduce((n,o)=>n+(o.paid&&!o.released&&o.status!=='Cancelled'?o.total:0),0),payables:all("SELECT id FROM users WHERE role='writer'").reduce((n,w)=>n+Math.max(0,wallet(w.id)),0),expenses:get('SELECT COALESCE(SUM(amount),0) n FROM expenses').n};d.writers=all("SELECT * FROM users WHERE role='writer'").map(w=>({...cleanUser(w),...performance(w.id)}));}else if(u.role==='writer'){d.level=u.level;d.trust=trust(u);d.available=available(u,d.trust);d.wallet=wallet(u.id);d.performance=performance(u.id);d.payouts=all('SELECT * FROM payouts WHERE writer_id=? ORDER BY created DESC',u.id)}else{d.spent=orders.reduce((n,o)=>n+(o.paid&&o.status!=='Cancelled'?o.total:0),0)}
  if(isStaff(u)){
  d.rating=get('SELECT avg(rating) mean,count(*) n FROM reviews');
@@ -769,11 +796,36 @@ async function api(req,res,path,preparsed){const method=req.method,ip=req.socket
  if(path==='/api/finance'&&method==='GET'){if(u.role==='customer')fail('Use order payment history.',403);return send(res,financial(u))}
  if(path==='/api/payout-run'&&method==='POST'){permits(u,[]);fail('Open Writer invoices to approve a closed cycle.',409)}
  if(path==='/api/expense'&&method==='POST'){permits(u,[]);const amount=int(b.amount,1,100000000),category=str(b.category,100,true),note=str(b.note,400,true);tx(()=>{const eid=id();run('INSERT INTO expenses VALUES(?,?,?,?,?)',eid,amount,category,note,now());journal('expense','expense:'+eid,null,null,note,[['expense:'+category,amount],['cash:demo',-amount]]);audit(u,'expense_recorded',eid,note)});return send(res,{ok:true})}
- if(path==='/api/users'&&method==='GET'){permits(u,['support','operations','hr','compliance']);return send(res,all('SELECT * FROM users ORDER BY role,created').map(x=>({...cleanUser(x),...(x.role==='writer'?{performance:performance(x.id)}:{})})))}
- if(path==='/api/user-update'&&method==='POST'){permits(u,['hr','operations','support']);const target=get('SELECT * FROM users WHERE id=?',str(b.id,80,true));if(!target||isStaff(target))fail('Only customer and writer accounts can be managed here.');const reason=str(b.reason,500,true);if((Number(b.level)<target.level||!b.active)&&!b.evidence)fail('Document evidence for this action.');if(b.evidence)audit(u,'account_evidence',target.id,str(b.evidence,1000,true));run('UPDATE users SET active=?,verified=?,level=? WHERE id=?',b.active?1:0,b.verified?1:0,int(b.level||0,0,4),target.id);if(target.role==='writer'){
+ if(path==='/api/users'&&method==='GET'){permits(u,['support','operations','hr','compliance']);return send(res,all('SELECT * FROM users ORDER BY role,created').map(x=>({...cleanUser(x,u.role==='admin'),...(u.role==='admin'?{archived_at:x.archived_at,created:x.created}:{}),...(x.role==='writer'?{performance:performance(x.id)}:{})})))}
+ if(path==='/api/admin-account'&&method==='POST'){
+  permits(u,[]);
+  const target=get('SELECT * FROM users WHERE id=?',str(b.id,80,true));if(!target)fail('Account not found.',404);
+  if(b.action==='details'){audit(u,'admin_account_view',target.id);return send(res,accountDetails(target))}
+  if(target.role==='admin')fail('Administrator credentials and account status are independently protected.',403);
+  reauth(u,b);const reason=str(b.reason,500,true);
+  tx(()=>{
+   if(b.action==='archive'){
+    if(target.archived_at)fail('Account already archived.');
+    if(get("SELECT id FROM orders WHERE (customer_id=? OR writer_id=?) AND status NOT IN ('Completed','Cancelled') LIMIT 1",target.id,target.id)||target.role==='writer'&&(wallet(target.id)!==0||get("SELECT id FROM bills WHERE writer=? AND status IN ('Ready','Processing','Unknown','Failed') LIMIT 1",target.id)))fail('Resolve open orders and outstanding wallet balances before archiving.',409);
+    run('UPDATE users SET active=0,archived_at=? WHERE id=?',now(),target.id);revokeCredentials(target.id)
+   }else if(b.action==='restore'){
+    if(!target.archived_at)fail('Account is not archived.');
+    run('UPDATE users SET archived_at=NULL,active=0 WHERE id=?',target.id);revokeCredentials(target.id)
+   }else if(b.action==='revoke'){revokeCredentials(target.id)}
+   else if(b.action==='profile'){
+    if(target.archived_at)fail('Restore this account before editing.');
+    const skills=target.role==='writer'?validatedSkills(b.skills??[]):JSON.parse(target.skills);
+    run('UPDATE users SET name=?,phone=?,bio=?,skills=? WHERE id=?',str(b.name,100,true),str(b.phone,40),str(b.bio,1000),JSON.stringify(skills),target.id);
+    if(target.role==='writer')run('INSERT OR REPLACE INTO subjects VALUES(?,?)',target.id,str(b.topics,500))
+   }else fail('Unknown account action.');
+   audit(u,'admin_account_'+b.action,target.id,reason);notice(target.id,'Administrator account action',reason);for(const peer of all("SELECT id FROM users WHERE role='admin' AND id<>? AND active=1",u.id))notice(peer.id,'Account administration update',(ops.partner(u)||u.code)+' performed '+b.action+' on '+target.code+'. Review the audit log.')
+  });
+  return send(res,{ok:true})
+ }
+ if(path==='/api/user-update'&&method==='POST'){permits(u,['hr','operations','support']);const target=get('SELECT * FROM users WHERE id=?',str(b.id,80,true));if(!target||target.role==='admin'||(isStaff(target)&&u.role!=='admin'))fail('Account cannot be managed by this role.',403);if(target.archived_at)fail('Restore this account before managing it.',409);const reason=str(b.reason,500,true);if((Number(b.level)<target.level||!b.active)&&!b.evidence)fail('Document evidence for this action.');if(b.evidence)audit(u,'account_evidence',target.id,str(b.evidence,1000,true));run('UPDATE users SET active=?,verified=?,level=? WHERE id=?',b.active?1:0,b.verified?1:0,int(b.level||0,0,4),target.id);if(target.role==='writer'){
  if(b.pausePromotion||Number(b.level)<target.level)run('INSERT OR IGNORE INTO manual_level VALUES(?)',target.id);
  else if(b.pausePromotion===false)run('DELETE FROM manual_level WHERE writer=?',target.id);
- }if(!b.active)run('DELETE FROM sessions WHERE user_id=?',target.id);audit(u,'account_update',target.id,reason);notice(target.id,'Account update',reason);return send(res,{ok:true})}
+ }if(!b.active)revokeCredentials(target.id);audit(u,'account_update',target.id,reason);notice(target.id,'Account update',reason);return send(res,{ok:true})}
  if(path==='/api/staff-create'&&method==='POST'){permits(u,[]);if(!STAFF.includes(b.role)||b.role==='admin')fail('Choose a non-super-admin staff role.');const email=str(b.email,254,true).toLowerCase(),pw=str(b.password,200,true);if(pw.length<12||!email.includes('@')||get('SELECT id FROM users WHERE email=?',email))fail('Use a unique email and a 12-character password.');const staff=addUser(email,str(b.name,100,true),b.role,pw);audit(u,'staff_created',staff.id,b.role);return send(res,{ok:true})}
  if(path==='/api/tickets'&&method==='GET'){
  if(isStaff(u)&&u.role!=='support')return send(res,all("SELECT ref,id,category,status,created,priority,'Private · Support only' subject FROM tickets").map(x=>({...x,replies:[],restricted:true})));const staff=u.role==='support';if(staff)audit(u,'support_ticket_list','tickets');const rows=all('SELECT t.*,u.code FROM tickets t JOIN users u ON u.id=t.user_id'+(staff?'':' WHERE t.user_id=?')+' ORDER BY t.updated DESC',...(staff?[]:[u.id]));return send(res,rows.map(t=>({...t,replies:all('SELECT r.*,u.code,u.role FROM ticket_replies r JOIN users u ON u.id=r.sender WHERE ticket_id=?'+(staff?'':' AND internal=0')+' ORDER BY r.created',t.id)})))}

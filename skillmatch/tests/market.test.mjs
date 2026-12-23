@@ -18,7 +18,7 @@ test('Auto-Take race, checks, capacity, restricted identity and balanced refunds
   const form={title:'Proofread a company notice',service:'Proofreading',subject:'Business communications',scope:'Correct punctuation and grammar; preserve original ideas.',words:20,pages:1,quantity:1,format:'TXT',style:'As supplied',language:'English',due:new Date(Date.now()+4*86400000).toISOString(),checks:['Word count','Spelling & grammar'],agree:true};
  const support=client();await support('login',{email:'support@skillmatch.demo',password:pw});
  await writer('heartbeat',{});await other('heartbeat',{});
- const users=await admin('users');assert.ok(users.every(x=>!x.name&&!x.email&&!x.phone));
+ const users=await admin('users');assert.ok(users.every(x=>x.name&&x.email&&!('password' in x)));assert.ok((await support('users')).every(x=>!x.name&&!x.email&&!x.phone));assert.equal((await admin('admin-account',{id:w.user.id,action:'details'})).email,w.user.email);
  await admin('identity',{id:w.user.id,reason:'test'},403);
  assert.equal((await support('identity',{id:w.user.id,reason:'Test enquiry'})).code,w.user.code);
  await support('finance',undefined,403);
